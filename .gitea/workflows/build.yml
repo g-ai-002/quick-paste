@@ -91,7 +91,29 @@ jobs:
           rustc --version
           Write-Host '📌 工具链版本由 rust-toolchain.toml 指定，rustup 经内网镜像自动安装'
 
-      # Git Bash 的 /usr/bin/link 会遮蔽 MSVC 的 link.exe，Cargo 步骤必须用 pwsh。
+      # Git Bash 的 /usr/bin/link 会遮蔽 MSVC 的 link.exe（容器入口 run.sh 由
+      # Git Bash 启动，PATH 中 /usr/bin 靠前，bash/pwsh 步骤都会命中），显式把
+      # MSVC link.exe 写入 GITHUB_ENV 供 cargo 链接阶段调用。
+      - name: 🔗 固定 MSVC 链接器
+        shell: pwsh
+        run: |
+          $linker = $null
+          if ($env:VCToolsInstallDir) {
+            $candidate = Join-Path $env:VCToolsInstallDir.TrimEnd('\') 'bin\Hostx64\x64\link.exe'
+            if (Test-Path $candidate) { $linker = $candidate }
+          }
+          if (-not $linker) {
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            $installPath = (& $vswhere -products * -all -property installationPath | Select-Object -First 1).Trim()
+            $candidate = Get-ChildItem -LiteralPath "$installPath\VC\Tools\MSVC" -Recurse -Filter link.exe |
+              Where-Object { $_.FullName -like '*\bin\Hostx64\x64\*' } |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $candidate) { throw '未找到 MSVC link.exe' }
+            $linker = $candidate.FullName
+          }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
+          Write-Host "✅ MSVC 链接器已固定：$linker"
+
       - name: 🧪 运行单元测试
         shell: pwsh
         run: cargo test --release
