@@ -21,8 +21,39 @@ defaults:
     shell: bash
 
 jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    name: 📋 准备包元数据
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+    steps:
+      - name: 📥 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 🔢 解析并校验版本号
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
+          if [ -z "$app_version" ]; then
+            echo "❌ 无法从 Cargo.toml 解析版本号"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "v$app_version" ] && [ "$GITHUB_REF_NAME" != "$app_version" ]; then
+              echo "❌ 标签 $GITHUB_REF_NAME 与 Cargo.toml 版本 $app_version 不一致，请使用 v$app_version 或 $app_version"
+              exit 1
+            fi
+          fi
+          echo "app_version=$app_version" >> "$GITHUB_OUTPUT"
+          echo "📌 应用版本：$app_version（引用：$GITHUB_REF_TYPE $GITHUB_REF_NAME）"
+
   build:
     name: 🔨 构建 Windows x64
+    needs: [ metadata ]
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
@@ -37,19 +68,6 @@ jobs:
         with:
           toolchain: "1.96.0"
           targets: x86_64-pc-windows-msvc
-
-      - name: 🏷️ 校验引用与应用版本
-        run: |
-          VERSION="$(cargo metadata --no-deps --format-version 1 | python -c "import json,sys; d=json.load(sys.stdin); print(next((p['version'] for p in d['packages'] if p['name'] == 'quick-paste'), ''))")"
-          if [ -z "$VERSION" ]; then
-            echo "❌ Cargo 元数据中找不到 quick-paste 项目" >&2
-            exit 1
-          fi
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ] && [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
-            echo "❌ 标签 $GITHUB_REF_NAME 与 Cargo.toml 版本 $VERSION 不一致，请使用 v$VERSION 或 $VERSION" >&2
-            exit 1
-          fi
-          echo "📌 引用类型：$GITHUB_REF_TYPE，引用名称：$GITHUB_REF_NAME，应用版本：$VERSION"
 
       - name: 🛠️ 初始化 x64 MSVC 编译环境
         uses: ilammy/msvc-dev-cmd@v1
@@ -123,7 +141,7 @@ jobs:
 
   release:
     name: 🚀 发布 GitHub Release
-    needs: build
+    needs: [ metadata, build ]
     if: github.ref_type == 'tag'
     runs-on: windows-2022
     timeout-minutes: 15
