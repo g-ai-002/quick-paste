@@ -144,6 +144,12 @@ try {
         }
         $outputDirectory = Join-Path $metadata.target_directory "packages/$target"
 
+        # 产物目录随构建缓存跨运行复用（如 CI 的 CARGO_TARGET_DIR 固定目录），
+        # 先清掉旧版本残留，避免新旧安装包混在一起导致校验数量不符。
+        if (Test-Path -LiteralPath $outputDirectory -PathType Container) {
+            Remove-Item -LiteralPath $outputDirectory -Recurse -Force
+        }
+
         Write-Host "正在打包 Windows / $architecture，Rust 目标：$target"
         if (!$SkipBuild) {
             Invoke-Cargo -Arguments $buildArguments
