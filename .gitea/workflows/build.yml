@@ -1,0 +1,258 @@
+name: 🦀 构建与发布
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+run-name: ${{ github.ref_type == 'tag' && '🚀 发布' || '🔨 构建' }} Windows · ${{ github.ref_name }}
+
+concurrency:
+  group: build-${{ github.sha }}
+  cancel-in-progress: true
+
+env:
+  APP_NAME: ${{ github.event.repository.name }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    name: 📋 准备包元数据
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+    steps:
+      - name: 📥 检出代码
+        uses: actions/checkout@v6
+
+      - name: 🔢 解析并校验版本号
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
+          if [ -z "$app_version" ]; then
+            echo "❌ 无法从 Cargo.toml 解析版本号"
+            exit 1
+          fi
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            ref_name="${{ github.ref_name }}"
+            if [ "$ref_name" != "v$app_version" ] && [ "$ref_name" != "$app_version" ]; then
+              echo "❌ 标签 $ref_name 与 Cargo.toml 版本 $app_version 不一致，请使用 v$app_version 或 $app_version"
+              exit 1
+            fi
+          fi
+          echo "app_version=$app_version" >> "$GITHUB_OUTPUT"
+          echo "📌 应用版本：$app_version（引用：${{ github.ref_type }} ${{ github.ref_name }}）"
+
+  build:
+    needs: [ metadata ]
+    runs-on: windows-rust
+    name: 🔨 构建 Windows x64
+    permissions:
+      contents: read
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: C:\w
+    steps:
+      - name: 📥 检出代码
+        uses: actions/checkout@v6
+
+      - name: 📂 复制工程到短路径
+        shell: bash
+        working-directory: C:/
+        run: |
+          set -euo pipefail
+          src=$(cygpath -u "$GITHUB_WORKSPACE")
+          rm -rf /c/w
+          mkdir -p /c/w
+          cp -a "$src"/. /c/w/
+          echo "✅ 工程已复制: $src -> C:\\w"
+
+      - name: 🪞 配置 Cargo 镜像源
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          New-Item -ItemType Directory -Force -Path $cargoHome | Out-Null
+          $configPath = Join-Path $cargoHome 'config.toml'
+          @'
+          [source.crates-io]
+          replace-with = "mirrorproxy"
+
+          [source.mirrorproxy]
+          registry = "sparse+http://192.168.31.120:1001/crates-index/"
+          '@ | Set-Content -LiteralPath $configPath -Encoding utf8
+          Write-Host "✅ Cargo 镜像配置已写入：$configPath"
+          Get-Content -LiteralPath $configPath
+
+      - name: 🦀 检查 Rust 工具链
+        shell: pwsh
+        run: |
+          cargo --version
+          rustc --version
+          Write-Host '📌 工具链版本由 rust-toolchain.toml 指定，rustup 经内网镜像自动安装'
+
+      # Git Bash 的 /usr/bin/link 会遮蔽 MSVC 的 link.exe，Cargo 步骤必须用 pwsh。
+      - name: 🧪 运行单元测试
+        shell: pwsh
+        run: cargo test --release
+
+      - name: 🔨 构建发布版
+        shell: pwsh
+        run: cargo build --release
+
+      - name: 🩺 验证发布程序不显示终端
+        shell: pwsh
+        run: |
+          $stream = [System.IO.File]::OpenRead("target/release/quick-paste.exe")
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x4550) { throw '发布程序不是有效的 PE 文件' }
+            $stream.Position = $peOffset + 24 + 68
+            $subsystem = $reader.ReadUInt16()
+            if ($subsystem -ne 2) {
+              throw "发布程序未使用 Windows GUI 子系统，当前值：$subsystem"
+            }
+          } finally {
+            $stream.Dispose()
+          }
+          Write-Host '✅ 已确认发布程序使用 Windows GUI 子系统，不会显示终端窗口'
+
+      - name: 📦 安装 cargo-packager
+        shell: pwsh
+        run: cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: 🧰 打包 setup 与 portable
+        shell: pwsh
+        run: ./scripts/package.ps1 -Arch x64 -PackageType both -SkipBuild
+
+      - name: 🧾 校验 setup 与 portable 产物
+        shell: pwsh
+        run: |
+          $directory = "target/packages/x86_64-pc-windows-msvc"
+          $setup = @(Get-ChildItem -LiteralPath $directory -File -Filter '*-setup.exe')
+          $portable = @(Get-ChildItem -LiteralPath $directory -File -Filter '*-portable.zip')
+          if ($setup.Count -ne 1) { throw "setup 产物数量错误，预期 1 个，实际 $($setup.Count) 个" }
+          if ($portable.Count -ne 1) { throw "portable 产物数量错误，预期 1 个，实际 $($portable.Count) 个" }
+          if ($setup[0].Length -eq 0 -or $portable[0].Length -eq 0) { throw '存在空的打包产物' }
+          Write-Host '📊 待上传产物：'
+          $setup + $portable | ForEach-Object { Write-Host "  - $($_.Name)" }
+
+      - name: ⬆️ 上传构建产物
+        uses: actions/gitea-upload-artifact@v4
+        with:
+          name: quick-paste-windows-x64
+          path: |
+            C:/w/target/packages/x86_64-pc-windows-msvc/*-setup.exe
+            C:/w/target/packages/x86_64-pc-windows-msvc/*-portable.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [ metadata, build ]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    name: 🚀 发布 Gitea Release
+    permissions:
+      contents: write
+    environment: release
+    timeout-minutes: 15
+    steps:
+      # 生成发布说明需要标签与完整提交历史。
+      - name: 📥 检出代码
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: ⬇️ 下载构建产物
+        uses: actions/gitea-download-artifact@v8
+        with:
+          name: quick-paste-windows-x64
+          path: dist
+
+      - name: 🧾 校验发布产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          setup_count=$(find dist -name '*-setup.exe' | wc -l)
+          portable_count=$(find dist -name '*-portable.zip' | wc -l)
+          if [ "$setup_count" -ne 1 ] || [ "$portable_count" -ne 1 ]; then
+            echo "❌ 发布产物数量错误：setup=$setup_count portable=$portable_count"
+            find dist -type f -ls
+            exit 1
+          fi
+          for file in dist/*; do
+            if [ ! -s "$file" ]; then
+              echo "❌ 发布产物为空：$file"
+              exit 1
+            fi
+          done
+          echo '📊 待发布产物：'
+          ls -l dist
+
+      - name: 📝 生成发布说明
+        shell: bash
+        run: |
+          set -euo pipefail
+          current_tag=${GITHUB_REF#refs/tags/}
+          prev_tag=$(git tag --sort=-version:refname | grep -v "^${current_tag}$" | head -n 1 || true)
+          if [ -n "$prev_tag" ]; then
+            echo "📌 上一个标签：$prev_tag"
+            git log --pretty=format:'* %s (%h)' "$prev_tag..$current_tag" \
+              -- . ':(exclude)docs' ':(exclude).github' ':(exclude).gitea' > release-notes.md
+            if [ ! -s release-notes.md ]; then
+              echo "本次发布没有需要列出的代码改动。" > release-notes.md
+            fi
+          else
+            echo "📌 未找到上一个标签，按首次发布处理"
+            echo "首次发布。" > release-notes.md
+          fi
+          printf '\n' >> release-notes.md
+          echo "=== 📝 生成的发布说明 ==="
+          cat release-notes.md
+
+      - name: 🚀 创建 Gitea Release 并上传产物
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="${{ github.server_url }}/api/v1/repos/${{ github.repository }}"
+          auth="Authorization: token $GITEA_TOKEN"
+
+          existing_id=$(curl -s "$api/releases/tags/${{ github.ref_name }}" -H "$auth" | jq -r .id)
+          if [ -n "$existing_id" ] && [ "$existing_id" != "null" ]; then
+            echo "❌ 已存在 Release ${{ github.ref_name }}，拒绝覆盖；如需重新发布请先删除该 Release"
+            exit 1
+          fi
+
+          prerelease=false
+          if echo "${{ github.ref_name }}" | grep -qE -- '-(rc|beta)'; then
+            prerelease=true
+          fi
+
+          body_json=$(jq -Rs . < release-notes.md)
+          response=$(curl -sf -X POST "$api/releases" \
+            -H "$auth" -H "Content-Type: application/json" \
+            -d "{\"tag_name\":\"${{ github.ref_name }}\",\"name\":\"${{ github.ref_name }}\",\"body\":${body_json},\"draft\":false,\"prerelease\":${prerelease}}")
+          release_id=$(echo "$response" | jq -r .id)
+          if [ -z "$release_id" ] || [ "$release_id" = "null" ]; then
+            echo "❌ 创建 Release 失败：$response"
+            exit 1
+          fi
+          echo "✅ 已创建 Release，ID: $release_id"
+
+          for file in dist/*; do
+            filename=$(basename "$file")
+            echo "⬆️ 正在上传 $filename ..."
+            curl -sf -X POST \
+              "$api/releases/$release_id/assets?name=$filename" \
+              -H "$auth" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$file" > /dev/null
+          done
+          echo "🚀 发布完成：${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
