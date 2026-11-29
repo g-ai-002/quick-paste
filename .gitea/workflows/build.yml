@@ -2,9 +2,6 @@ name: 🦀 构建与发布
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 run-name: ${{ github.ref_type == 'tag' && '🚀 发布' || '🔨 构建' }} Windows · ${{ github.ref_name }}
 
