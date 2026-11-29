@@ -203,13 +203,6 @@ impl ContentSource {
         self.kind().is_remote()
     }
 
-    pub fn local_path(&self) -> Option<&Path> {
-        match self {
-            Self::Local(path) => Some(path),
-            Self::Remote { .. } => None,
-        }
-    }
-
     /// 展示用地址：本地路径，或去掉 `access_token` 的远端 URL。
     pub fn location(&self) -> String {
         match self {
