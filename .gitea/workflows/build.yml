@@ -53,6 +53,9 @@ jobs:
     defaults:
       run:
         working-directory: C:\w
+    # 编译目标目录按 owner/仓库名固定到 C:\rust-cache 子目录，跨构建复用增量编译缓存。
+    env:
+      CARGO_TARGET_DIR: C:/rust-cache/${{ github.repository_owner }}/${{ github.event.repository.name }}/target
     steps:
       - name: 📥 检出代码
         uses: actions/checkout@v6
@@ -125,7 +128,7 @@ jobs:
       - name: 🩺 验证发布程序不显示终端
         shell: pwsh
         run: |
-          $stream = [System.IO.File]::OpenRead("target/release/quick-paste.exe")
+          $stream = [System.IO.File]::OpenRead("$env:CARGO_TARGET_DIR/release/quick-paste.exe")
           try {
             $reader = [System.IO.BinaryReader]::new($stream)
             $stream.Position = 0x3c
@@ -153,7 +156,7 @@ jobs:
       - name: 🧾 校验 setup 与 portable 产物
         shell: pwsh
         run: |
-          $directory = "target/packages/x86_64-pc-windows-msvc"
+          $directory = "$env:CARGO_TARGET_DIR/packages/x86_64-pc-windows-msvc"
           $setup = @(Get-ChildItem -LiteralPath $directory -File -Filter '*-setup.exe')
           $portable = @(Get-ChildItem -LiteralPath $directory -File -Filter '*-portable.zip')
           if ($setup.Count -ne 1) { throw "setup 产物数量错误，预期 1 个，实际 $($setup.Count) 个" }
@@ -167,8 +170,8 @@ jobs:
         with:
           name: quick-paste-windows-x64
           path: |
-            C:/w/target/packages/x86_64-pc-windows-msvc/*-setup.exe
-            C:/w/target/packages/x86_64-pc-windows-msvc/*-portable.zip
+            ${{ env.CARGO_TARGET_DIR }}/packages/x86_64-pc-windows-msvc/*-setup.exe
+            ${{ env.CARGO_TARGET_DIR }}/packages/x86_64-pc-windows-msvc/*-portable.zip
           if-no-files-found: error
           retention-days: 1
 
