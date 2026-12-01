@@ -324,7 +324,7 @@ fn fetch_remote(kind: SourceKind, url: &str, token: &str) -> Result<Vec<memo::Me
         request = request.header("Accept", "application/vnd.github.raw");
     }
 
-    let response = request.call().map_err(|error| {
+    let mut response = request.call().map_err(|error| {
         let message = match error {
             ureq::Error::StatusCode(401 | 403) => {
                 "HTTP 401/403：TOKEN 无权访问或已过期".to_owned()
