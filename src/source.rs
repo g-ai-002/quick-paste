@@ -289,47 +289,56 @@ fn fetch_remote(kind: SourceKind, url: &str, token: &str) -> Result<Vec<memo::Me
         redact_url(url)
     ));
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout_read(READ_TIMEOUT)
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_recv_response(Some(READ_TIMEOUT))
+        .timeout_recv_body(Some(READ_TIMEOUT))
         .user_agent(concat!("quick-paste/", env!("CARGO_PKG_VERSION")))
-        .build();
+        // 自签名 HTTPS 证书靠 Windows 系统证书库校验，必须显式选择 NativeTls；
+        // ureq 3 的默认 rustls 只信任内置 webpki 根证书。
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
+        .new_agent();
     let mut request = agent.get(&endpoint);
 
     if !token.trim().is_empty() {
         match kind {
             SourceKind::GitHub => {
-                request = request.set("Authorization", &format!("Bearer {token}"));
+                request = request.header("Authorization", &format!("Bearer {token}"));
             }
             SourceKind::Gitea => {
-                request = request.set("Authorization", &format!("token {token}"));
+                request = request.header("Authorization", &format!("token {token}"));
             }
             SourceKind::GitLab => {
-                request = request.set("PRIVATE-TOKEN", token);
+                request = request.header("PRIVATE-TOKEN", token);
             }
             SourceKind::Gitee | SourceKind::Local => {}
         }
     }
     if kind == SourceKind::GitHub {
-        request = request.set("Accept", "application/vnd.github.raw");
+        request = request.header("Accept", "application/vnd.github.raw");
     }
 
     let response = request.call().map_err(|error| {
         let message = match error {
-            ureq::Error::Status(401 | 403, _) => {
+            ureq::Error::StatusCode(401 | 403) => {
                 "HTTP 401/403：TOKEN 无权访问或已过期".to_owned()
             }
-            ureq::Error::Status(404, _) => {
+            ureq::Error::StatusCode(404) => {
                 "HTTP 404：文件不存在或 URL 不正确".to_owned()
             }
-            ureq::Error::Status(status, _) => format!("HTTP {status}"),
+            ureq::Error::StatusCode(status) => format!("HTTP {status}"),
             other => format!("网络请求失败：{}", redact_url(&other.to_string())),
         };
         SourceError::Request(message)
     })?;
 
     let content = response
-        .into_string()
+        .body_mut()
+        .read_to_string()
         .map_err(|error| SourceError::Request(format!("读取响应失败：{error}")))?;
     let memos = memo::parse(&content).map_err(SourceError::Content)?;
     logging::write(format!(

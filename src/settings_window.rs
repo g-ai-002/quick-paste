@@ -428,6 +428,7 @@ pub fn open(
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(
+            None,
             size(px(SETTINGS_WINDOW_WIDTH), px(SETTINGS_WINDOW_HEIGHT)),
             cx,
         )),

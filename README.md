@@ -191,7 +191,7 @@ memos:
 
 ## 构建
 
-需要 Windows 10/11 x64 和 Rust 1.96（`rust-toolchain.toml` 已固定版本）。
+需要 Windows 10/11 x64 和 Rust 1.100（`rust-toolchain.toml` 已固定版本）。
 
 ```powershell
 cargo build --release

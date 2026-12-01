@@ -202,6 +202,7 @@ pub fn run() {
 fn window_options(cx: &mut App, settings: &settings::Settings) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(
+            None,
             size(px(settings.window_width), px(settings.window_height)),
             cx,
         )),
