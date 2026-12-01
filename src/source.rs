@@ -289,19 +289,21 @@ fn fetch_remote(kind: SourceKind, url: &str, token: &str) -> Result<Vec<memo::Me
         redact_url(url)
     ));
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_recv_response(Some(READ_TIMEOUT))
-        .timeout_recv_body(Some(READ_TIMEOUT))
-        .user_agent(concat!("quick-paste/", env!("CARGO_PKG_VERSION")))
-        // 自签名 HTTPS 证书靠 Windows 系统证书库校验，必须显式选择 NativeTls；
-        // ureq 3 的默认 rustls 只信任内置 webpki 根证书。
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .build(),
-        )
-        .new_agent();
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(READ_TIMEOUT))
+            .timeout_recv_body(Some(READ_TIMEOUT))
+            .user_agent(concat!("quick-paste/", env!("CARGO_PKG_VERSION")))
+            // 自签名 HTTPS 证书靠 Windows 系统证书库校验，必须显式选择 NativeTls；
+            // ureq 3 的默认 rustls 只信任内置 webpki 根证书。
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .build(),
+            )
+            .build(),
+    );
     let mut request = agent.get(&endpoint);
 
     if !token.trim().is_empty() {
