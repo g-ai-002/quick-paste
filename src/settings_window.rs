@@ -182,14 +182,14 @@ const SETTING_META: &[SettingMeta] = &[
         page: SettingsPage::General,
         title: "开机自启",
         description: "登录 Windows 后自动启动程序，无需手动打开。",
-        keywords: &["开机", "自启", "启动", "登录", "自启动"],
+        keywords: &["开机", "自启", "启动", "登录", "自启动", "计划任务"],
     },
     SettingMeta {
         id: "run_as_admin",
         page: SettingsPage::General,
         title: "管理员启动",
-        description: "以管理员权限运行程序；开启时弹出 UAC 确认并重启程序，关闭后重启生效。",
-        keywords: &["管理员", "权限", "UAC", "提权"],
+        description: "以管理员权限运行程序；开启时弹出 UAC 确认并重启程序，关闭后重启生效。与开机自启同时开启时，登录后直接以管理员权限启动，不再弹出 UAC。",
+        keywords: &["管理员", "权限", "UAC", "提权", "开机自启"],
     },
     SettingMeta {
         id: "tray_icon",
@@ -671,9 +671,18 @@ impl SettingsWindow {
         if next.tray_icon != previous.tray_icon {
             tray::sync_visible(cx, next.tray_icon);
         }
-        if next.auto_start != previous.auto_start {
-            if let Err(error) = autostart::set_enabled(next.auto_start) {
-                // 注册表同步失败时回滚设置，保持界面与系统状态一致。
+        if next.auto_start != previous.auto_start
+            || next.run_as_admin != previous.run_as_admin
+        {
+            // 从普通权限申请提权时，最高权限登录任务要等提权重启后的新实例
+            // 再注册，避免普通进程注册失败导致设置被回滚。
+            let should_sync = !next.run_as_admin
+                || next.run_as_admin == previous.run_as_admin
+                || elevation::is_elevated().unwrap_or(false);
+            if should_sync
+                && let Err(error) = autostart::set_enabled(next.auto_start, next.run_as_admin)
+            {
+                // 登录任务同步失败时回滚设置，保持界面与系统状态一致。
                 let _ = settings::commit(cx, previous.clone());
                 self.settings = previous;
                 self.notice = Some(format!("无法设置开机自启：{error}").into());

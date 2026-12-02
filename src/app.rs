@@ -126,8 +126,10 @@ pub fn run() {
             }
         }
     }
-    // 让注册表自启项与设置保持一致（exe 路径变化或注册表被清理后自动修复）。
-    if let Err(error) = autostart::set_enabled(initial_settings.auto_start) {
+    // 让登录任务与设置保持一致（exe 路径变化或任务被删除后自动修复）。
+    if let Err(error) =
+        autostart::set_enabled(initial_settings.auto_start, initial_settings.run_as_admin)
+    {
         logging::write(format!("同步开机自启设置失败：{error}"));
     }
 

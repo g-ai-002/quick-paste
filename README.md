@@ -41,9 +41,11 @@ YAML 文件或 Gitea / Gitee / GitHub / GitLab 仓库里的 YAML 文件，可以
   `Ctrl` / `Alt` / `Shift` 组合键。
 - 托盘图标：默认关闭；开启后在任务栏通知区显示 logo，左键打开设置窗口，
   右键打开菜单（打开主窗口、打开设置、退出程序）。
-- 开机自启：默认关闭；开启后写入当前用户的注册表 Run 项，登录 Windows 自动启动。
+- 开机自启：默认关闭；开启后在任务计划程序里注册当前用户的登录任务，
+  登录 Windows 自动启动。
 - 管理员启动：默认关闭；开启时弹出 UAC 确认并以管理员权限重启程序，
-  也可在开启后手动重启生效。
+  也可在开启后手动重启生效。与开机自启同时开启时，登录任务以最高权限
+  注册，登录 Windows 后直接以管理员权限启动，不再弹出 UAC。
 - 不占任务栏：主窗口不进入任务栏与 `Alt+Tab`，唤出即用、用完即走；
   设置窗口的任务栏图标显示程序 logo。
 - 设置窗口：常规、数据源、预览、外观、快捷键、粘贴、关于七个页面，支持跨页面搜索。
@@ -224,7 +226,7 @@ pwsh -File scripts/package.ps1 -Arch x64 -PackageType both
 src/
 ├── main.rs             入口
 ├── app.rs              GPUI 启动、窗口参数、提权重启、单实例唤回
-├── autostart.rs        开机自启（注册表 Run 键，Windows）
+├── autostart.rs        开机自启（任务计划程序 COM API，Windows）
 ├── brand.rs            应用名称与 logo 展示
 ├── elevation.rs        管理员权限检测与 UAC 提权重启（Windows）
 ├── hotkey.rs           全局快捷键注册、自定义录制、切换与状态
