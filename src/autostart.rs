@@ -78,8 +78,12 @@ mod windows_impl {
                 result => result,
             };
         }
-        let user = String::from_utf16_lossy(unsafe { service.ConnectedUser() }?.as_wide());
-        let domain = String::from_utf16_lossy(unsafe { service.ConnectedDomain() }?.as_wide());
+        let user = unsafe { service.ConnectedUser() }?;
+        let domain = unsafe { service.ConnectedDomain() }?;
+        // BSTR 实现 Deref<Target=[u16]>（不含结尾 NUL）；用户与域名应为合法
+        // UTF-16，lossy 转换只是防御未配对代理单元。
+        let user = String::from_utf16_lossy(&user);
+        let domain = String::from_utf16_lossy(&domain);
         let user = if domain.is_empty() {
             user
         } else {
