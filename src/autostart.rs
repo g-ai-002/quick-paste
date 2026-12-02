@@ -70,13 +70,16 @@ mod windows_impl {
         let folder = unsafe { service.GetFolder(&BSTR::from("\\")) }?;
         let name = BSTR::from(task_name);
         if !enabled {
+            // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)：SEVERITY_ERROR(1)
+            // | FACILITY_WIN32(7) | 错误码。
+            let not_found = HRESULT::from_components(1, 7, ERROR_FILE_NOT_FOUND.0);
             return match unsafe { folder.DeleteTask(&name, 0) } {
-                Err(error) if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => Ok(()),
+                Err(error) if error.code() == not_found => Ok(()),
                 result => result,
             };
         }
-        let user = unsafe { service.ConnectedUser() }?.to_string();
-        let domain = unsafe { service.ConnectedDomain() }?.to_string();
+        let user = String::from_utf16_lossy(unsafe { service.ConnectedUser() }?.as_wide());
+        let domain = String::from_utf16_lossy(unsafe { service.ConnectedDomain() }?.as_wide());
         let user = if domain.is_empty() {
             user
         } else {
@@ -155,7 +158,9 @@ mod windows_impl {
                 assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
                 assert_eq!(xml.matches(r"<UserId>电脑\用户&amp;测试</UserId>").count(), 2);
                 assert!(xml.contains(r"<Command>C:\剪贴板 &amp; 工具\QuickPaste.exe</Command>"));
-                assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+                assert!(xml.contains(
+                    "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+                ));
                 assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
                 assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
             }
