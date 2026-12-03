@@ -12,6 +12,8 @@ concurrency:
 env:
   APP_NAME: ${{ github.event.repository.name }}
   CARGO_TERM_COLOR: always
+  # Cargo 稀疏索引镜像地址，可在 Gitea 仓库/组织变量中设置 CARGO_SPARSE_REGISTRY 覆盖。
+  CARGO_SPARSE_REGISTRY: ${{ vars.CARGO_SPARSE_REGISTRY || 'http://192.168.31.120:1001/crates-index/' }}
 
 jobs:
   metadata:
@@ -74,16 +76,22 @@ jobs:
       - name: 🪞 配置 Cargo 镜像源
         shell: pwsh
         run: |
+          $registry = $env:CARGO_SPARSE_REGISTRY
+          if ([string]::IsNullOrWhiteSpace($registry)) { throw 'CARGO_SPARSE_REGISTRY 未设置或为空' }
+          if (-not $registry.StartsWith('sparse+')) { $registry = "sparse+$registry" }
+          Write-Host "📌 使用 Cargo 镜像索引：$registry"
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
           New-Item -ItemType Directory -Force -Path $cargoHome | Out-Null
           $configPath = Join-Path $cargoHome 'config.toml'
-          @'
-          [source.crates-io]
-          replace-with = "mirrorproxy"
-
-          [source.mirrorproxy]
-          registry = "sparse+http://192.168.31.120:1001/crates-index/"
-          '@ | Set-Content -LiteralPath $configPath -Encoding utf8
+          # YAML 块标量内无法顶格书写 here-string 结束符，改用字符串数组逐行写入。
+          $config = @(
+            '[source.crates-io]'
+            'replace-with = "mirrorproxy"'
+            ''
+            '[source.mirrorproxy]'
+            "registry = `"$registry`""
+          )
+          $config | Set-Content -LiteralPath $configPath -Encoding utf8
           Write-Host "✅ Cargo 镜像配置已写入：$configPath"
           Get-Content -LiteralPath $configPath
 
