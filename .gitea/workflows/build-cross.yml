@@ -58,15 +58,27 @@ jobs:
           echo "🔧 clang-cl：$(clang-cl --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🔗 lld-link：$(lld-link --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🗜️ 7z：$(command -v 7z || echo '未找到')"
-          # build.rs 用 embed-resource 嵌入图标，交叉编译时依赖 RC 指向资源编译器。
+          # build.rs 与 gpui-pre 都用 embed-resource 编译 Windows 资源，交叉编译时
+          # 只认 PATH 里的字面量 llvm-rc 或 RC 环境变量；镜像若未内置则现场装。
           if command -v llvm-rc >/dev/null 2>&1; then
             echo "🧩 资源编译器：llvm-rc（$(command -v llvm-rc)）"
-          elif rc_path=$(find /usr/bin /usr/lib/llvm-* -maxdepth 3 -name 'llvm-rc*' 2>/dev/null | head -n1) && [ -n "$rc_path" ]; then
-            echo "🧩 资源编译器：$rc_path"
-            echo "RC=$rc_path" >> "$GITHUB_ENV"
+          elif rc_path=$(find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1) && [ -n "$rc_path" ]; then
+            echo "🧩 资源编译器（版本化二进制）：$rc_path"
+            ln -sf "$(readlink -f "$rc_path")" /usr/local/bin/llvm-rc
           else
-            echo "⚠️ 未找到 llvm-rc，build.rs 嵌入图标阶段可能失败"
+            echo '📥 镜像未内置 llvm-rc，通过 apt 安装 llvm ...'
+            apt-get update
+            apt-get install -y --no-install-recommends llvm
+            rc_path=$(command -v llvm-rc || find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1 || true)
+            if [ -z "$rc_path" ]; then
+              echo '❌ 安装后仍未找到 llvm-rc，embed-resource 将无法编译 Windows 资源'
+              exit 1
+            fi
+            echo "🧩 资源编译器（apt 安装）：$rc_path"
+            ln -sf "$(readlink -f "$rc_path")" /usr/local/bin/llvm-rc
           fi
+          echo "RC=$(command -v llvm-rc)" >> "$GITHUB_ENV"
+          llvm-rc -V '/?' | head -n 5 || true
 
       - name: 🦀 交叉编译 Windows x64
         shell: bash
