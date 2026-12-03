@@ -71,14 +71,21 @@ jobs:
         run: |
           set -euo pipefail
           need=()
-          if ! command -v llvm-rc >/dev/null 2>&1 && \
-             ! rc_path=$(find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1) ; then
-            echo '📥 镜像未内置 llvm-rc，通过 apt 安装 llvm ...'
-            need+=(llvm)
-          elif [ -n "${rc_path:-}" ] && ! command -v llvm-rc >/dev/null 2>&1; then
-            echo "🧩 资源编译器（版本化二进制）：$rc_path"
-            ln -sf "$(readlink -f "$rc_path")" /usr/local/bin/llvm-rc
+          # llvm-rc：embed-resource 交叉编译 Windows 资源需要，镜像若未内置则补齐：
+          # PATH 字面量 → 镜像内版本化二进制软链 → apt 安装 llvm。
+          if command -v llvm-rc >/dev/null 2>&1; then
+            echo "🧩 资源编译器：llvm-rc（$(command -v llvm-rc)）"
+          else
+            rc_path="$(find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1 || true)"
+            if [ -n "$rc_path" ]; then
+              echo "🧩 资源编译器（版本化二进制）：$rc_path"
+              ln -sf "$(readlink -f "$rc_path")" /usr/local/bin/llvm-rc
+            else
+              echo '📥 镜像未内置 llvm-rc，通过 apt 安装 llvm ...'
+              need+=(llvm)
+            fi
           fi
+          # libssl-dev：ureq 启用 native-tls，Linux 宿主 cargo test 需要 OpenSSL 头文件。
           if ! dpkg -s libssl-dev >/dev/null 2>&1; then
             echo '📥 未安装 libssl-dev，通过 apt 补装 ...'
             need+=(libssl-dev)
@@ -89,16 +96,15 @@ jobs:
           else
             echo '✅ 编译依赖齐全'
           fi
-          if ! command -v llvm-rc >/dev/null 2>&1; then
-            rc_path=$(command -v llvm-rc || find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1 || true)
-            if [ -z "$rc_path" ]; then
-              echo '❌ 安装后仍未找到 llvm-rc，embed-resource 将无法编译 Windows 资源'
-              exit 1
-            fi
-            echo "🧩 资源编译器（apt 安装）：$rc_path"
-            ln -sf "$(readlink -f "$rc_path")" /usr/local/bin/llvm-rc
+          # apt 安装后也可能只有版本化二进制（如 llvm-rc-21），统一软链成字面量
+          # llvm-rc，并把可执行路径写入 RC 环境变量（embed-resource 的覆盖入口）。
+          rc="$(command -v llvm-rc || find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1 || true)"
+          if [ -z "$rc" ]; then
+            echo '❌ 补装后仍未找到 llvm-rc，embed-resource 将无法编译 Windows 资源'
+            exit 1
           fi
-          echo "RC=$(command -v llvm-rc)" >> "$GITHUB_ENV"
+          ln -sf "$(readlink -f "$rc")" /usr/local/bin/llvm-rc
+          echo "RC=$rc" >> "$GITHUB_ENV"
           llvm-rc -V '/?' | head -n 5 || true
 
       # Windows 专属模块经 cfg 门控自动排除；Windows 侧行为由 build.yml
@@ -116,7 +122,13 @@ jobs:
         run: |
           set -euo pipefail
           echo "📌 交叉编译目标：$RUST_TARGET"
-          cargo xwin build --release --target "$RUST_TARGET"
+          # gpui-pre-windows 的 release 版要求在 Windows 主机用 fxc.exe 预编译 HLSL
+          # （其 build.rs 按 cfg(target_os="windows") 即主机平台门控，Linux 主机上
+          # 直接跳过，OUT_DIR 里不会生成 shaders_bytes.rs，编译必失败）。仅对该包
+          # 开 debug-assertions 可切换到运行时 D3DCompile 路径（纯 Rust windows
+          # crate API），绕开 fxc.exe；其余包仍是标准 release，原生构建不受影响。
+          cargo xwin build --release --target "$RUST_TARGET" \
+            --config 'profile.release.package."gpui-pre-windows".debug-assertions=true'
           echo "✅ 交叉编译完成：target/$RUST_TARGET/release/quick-paste.exe"
 
       # 产物是 Windows PE 文件，无法在 Linux 上执行，用 od 直接读 PE 头校验：
