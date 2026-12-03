@@ -58,17 +58,38 @@ jobs:
           echo "🔧 clang-cl：$(clang-cl --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🔗 lld-link：$(lld-link --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🗜️ 7z：$(command -v 7z || echo '未找到')"
-          # build.rs 与 gpui-pre 都用 embed-resource 编译 Windows 资源，交叉编译时
-          # 只认 PATH 里的字面量 llvm-rc 或 RC 环境变量；镜像若未内置则现场装。
-          if command -v llvm-rc >/dev/null 2>&1; then
-            echo "🧩 资源编译器：llvm-rc（$(command -v llvm-rc)）"
-          elif rc_path=$(find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1) && [ -n "$rc_path" ]; then
+          echo "🧩 llvm-rc：$(command -v llvm-rc || echo '未找到，下一步补装')"
+          echo "📚 libssl-dev：$(dpkg -s libssl-dev >/dev/null 2>&1 && echo 已安装 || echo 未安装，下一步补装)"
+
+      # 镜像未内置的两个依赖在此兜底（镜像重建后这两项都会自动跳过）：
+      # - llvm-rc：build.rs 与 gpui-pre 都用 embed-resource 编译 Windows 资源，交叉
+      #   编译时只认 PATH 里的字面量 llvm-rc 或 RC 环境变量，版本化二进制不算数。
+      # - libssl-dev：ureq 启用 native-tls，Linux 上落 OpenSSL，宿主 cargo test 的
+      #   openssl-sys 编译需要其头文件。
+      - name: 📦 补装缺失的编译依赖
+        shell: bash
+        run: |
+          set -euo pipefail
+          need=()
+          if ! command -v llvm-rc >/dev/null 2>&1 && \
+             ! rc_path=$(find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1) ; then
+            echo '📥 镜像未内置 llvm-rc，通过 apt 安装 llvm ...'
+            need+=(llvm)
+          elif [ -n "${rc_path:-}" ] && ! command -v llvm-rc >/dev/null 2>&1; then
             echo "🧩 资源编译器（版本化二进制）：$rc_path"
             ln -sf "$(readlink -f "$rc_path")" /usr/local/bin/llvm-rc
-          else
-            echo '📥 镜像未内置 llvm-rc，通过 apt 安装 llvm ...'
+          fi
+          if ! dpkg -s libssl-dev >/dev/null 2>&1; then
+            echo '📥 未安装 libssl-dev，通过 apt 补装 ...'
+            need+=(libssl-dev)
+          fi
+          if [ ${#need[@]} -gt 0 ]; then
             apt-get update
-            apt-get install -y --no-install-recommends llvm
+            apt-get install -y --no-install-recommends "${need[@]}"
+          else
+            echo '✅ 编译依赖齐全'
+          fi
+          if ! command -v llvm-rc >/dev/null 2>&1; then
             rc_path=$(command -v llvm-rc || find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1 || true)
             if [ -z "$rc_path" ]; then
               echo '❌ 安装后仍未找到 llvm-rc，embed-resource 将无法编译 Windows 资源'
@@ -79,6 +100,16 @@ jobs:
           fi
           echo "RC=$(command -v llvm-rc)" >> "$GITHUB_ENV"
           llvm-rc -V '/?' | head -n 5 || true
+
+      # Windows 专属模块经 cfg 门控自动排除；Windows 侧行为由 build.yml
+      # （windows-rust runner）的 cargo test --release 覆盖，两边互补。
+      - name: 🧪 运行宿主单元测试
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '📌 在 Linux 宿主目标上运行单元测试'
+          cargo test
+          echo '✅ 宿主单元测试通过'
 
       - name: 🦀 交叉编译 Windows x64
         shell: bash
