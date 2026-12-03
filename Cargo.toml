@@ -23,6 +23,7 @@ compression = "lzma"
 [dependencies]
 async-channel = "=2.5.0"
 atomic-write-file = "=0.3.1"
+chrono = { version = "=0.4.42", default-features = false, features = ["clock"] }
 directories = "=6.0.0"
 global-hotkey = "=0.10.0"
 gpui-kit = "=0.12.0"

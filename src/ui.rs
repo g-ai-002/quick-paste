@@ -71,6 +71,7 @@ pub struct MemoApp {
     loading: bool,
     pending_reload: bool,
     load_generation: u64,
+    load_date: Option<chrono::NaiveDate>,
     pending_window_size: Option<(f32, f32)>,
     window_size_generation: u64,
     _subscriptions: Vec<Subscription>,
@@ -115,6 +116,7 @@ impl MemoApp {
         let mut notice: Option<SharedString> = None;
         let mut loading = false;
         let mut pending_reload = false;
+        let mut load_date = None;
         let memos = if content_source.is_remote() {
             pending_reload = true;
             loading = true;
@@ -133,9 +135,10 @@ impl MemoApp {
         } else {
             match source::load_merged(&content_source, &data_source, &data_path) {
                 Ok(memos) => {
+                    load_date = Some(Self::today());
                     if let Err(error) = memo::save(&data_path, &memos) {
                         logging::write(format!("启动时写入本地状态失败：{error}"));
-                        notice = Some(format!("无法写入本地状态：{error}").into());
+                        notice = Some(format!("无法写入数据文件：{error}").into());
                     }
                     memos
                 }
@@ -229,6 +232,7 @@ impl MemoApp {
             loading,
             pending_reload,
             load_generation: 0,
+            load_date,
             pending_window_size: None,
             window_size_generation: 0,
             _subscriptions: vec![
@@ -270,7 +274,9 @@ impl MemoApp {
         }
         self.window_active = true;
         self.suppress_blur_until = None;
-        self.reload(cx);
+        if self.load_date != Some(Self::today()) {
+            self.reload(cx);
+        }
         cx.notify();
     }
 
@@ -891,7 +897,7 @@ impl MemoApp {
                             .ghost()
                             .small()
                             .icon(IconName::RefreshCw)
-                            .tooltip("重新加载 YAML")
+                            .tooltip("重新加载备忘录")
                             .on_click(cx.listener(Self::reload_clicked)),
                     )
                     .child(
@@ -899,7 +905,7 @@ impl MemoApp {
                             .ghost()
                             .small()
                             .icon(IconName::FolderOpen)
-                            .tooltip("打开本地状态文件")
+                            .tooltip("打开数据文件")
                             .on_click(cx.listener(Self::open_data_file)),
                     )
                     .child(
@@ -964,6 +970,10 @@ impl MemoApp {
         self.reload(cx);
     }
 
+    fn today() -> chrono::NaiveDate {
+        chrono::Local::now().date_naive()
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.sync_settings(cx);
         self.start_load(cx);
@@ -1013,6 +1023,7 @@ impl MemoApp {
 
         match result {
             Ok(mut memos) => {
+                self.load_date = Some(Self::today());
                 // 后台读取期间用户可能刚粘贴或置顶，保留界面上的最新状态。
                 for memo in &mut memos {
                     if let Some(current) = self
@@ -1041,7 +1052,7 @@ impl MemoApp {
                 });
                 self.active_tag = active_tag;
                 self.notice = save_error.map(|error| {
-                    SharedString::from(format!("已重新加载，但写入本地状态失败：{error}"))
+                    SharedString::from(format!("已重新加载备忘录，但保存数据失败：{error}"))
                 });
                 self.refresh_filter();
             }
