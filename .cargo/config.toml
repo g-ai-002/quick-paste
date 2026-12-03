@@ -1,0 +1,6 @@
+# 让 MSVC 工具链静态链接 CRT（libcmt），产物不再依赖系统里的
+# VC++ Redistributable（vcruntime140.dll 等），裸 exe 双击即可运行；
+# 原生构建与 cargo-xwin 交叉编译都走这份配置。xwin 拉取的
+# Windows SDK / CRT 静态库（libcmt.lib 等）足够完成静态链接。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
