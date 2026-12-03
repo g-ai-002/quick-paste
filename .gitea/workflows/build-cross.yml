@@ -136,16 +136,19 @@ jobs:
           else
             echo '📌 第一遍构建已失败，继续注入'
           fi
-          out_dirs="$(find "target/$RUST_TARGET/release/build" -maxdepth 1 -type d -name 'gpui-pre-windows-*' || true)"
+          # OUT_DIR 目录两种 cargo 布局都兼容：
+          # 新版 build/gpui-pre-windows/<hash>/out（包目录无哈希，哈希在下一层），
+          # 旧版 build/gpui-pre-windows-<hash>/out。
+          out_dirs="$(find "target/$RUST_TARGET/release/build" -maxdepth 3 -type d -path '*gpui-pre-windows*/out' 2>/dev/null || true)"
           if [ -z "$out_dirs" ]; then
-            echo '❌ 未找到 gpui-pre-windows 的构建目录（第一遍失败得太早），日志尾部：'
+            echo '❌ 未找到 gpui-pre-windows 的 OUT_DIR（第一遍失败得太早），日志尾部：'
             tail -n 40 first-pass.log
             exit 1
           fi
-          echo "📌 gpui-pre-windows 构建目录：$out_dirs"
+          echo "📌 gpui-pre-windows 的 OUT_DIR：$out_dirs"
           for d in $out_dirs; do
-            cp .gitea/data/gpui-pre-windows-0.3.15/shaders_bytes.rs "$d/out/shaders_bytes.rs"
-            echo "✅ 已注入：$d/out/shaders_bytes.rs"
+            cp .gitea/data/gpui-pre-windows-0.3.15/shaders_bytes.rs "$d/shaders_bytes.rs"
+            echo "✅ 已注入：$d/shaders_bytes.rs"
           done
 
       - name: 🦀 交叉编译 Windows x64
