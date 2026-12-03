@@ -119,18 +119,41 @@ jobs:
           cargo test
           echo '✅ 宿主单元测试通过'
 
+      # gpui-pre-windows 的 release 版要求在 Windows 主机上用 fxc.exe 预编译 HLSL
+      # （其 build.rs 按 cfg(target_os="windows") 即主机平台门控，Linux 主机直接
+      # 跳过，OUT_DIR 不会生成 shaders_bytes.rs，include! 必失败；而 debug_assertions
+      # 的运行时编译路径引用的是编译时烘焙的主机路径，产物分发后同样用不了）。
+      # 所以第一遍构建允许失败——build script 已运行、OUT_DIR 已创建——把仓库内
+      # 预生成的 shaders_bytes.rs 注入后重编，产物与原生 Windows 构建完全一致。
+      # gpui-pre-windows 升级时用 .gitea/data/generate-shaders-bytes.ps1 重新生成。
+      - name: 🧬 注入预编译 shader 字节码
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '🥇 第一遍构建（预期在 gpui-pre-windows 失败，仅为创建 OUT_DIR）...'
+          if cargo xwin build --release --target "$RUST_TARGET" > first-pass.log 2>&1; then
+            echo '⚠️ 第一遍构建竟然成功了，无需注入？仍按流程检查注入点'
+          else
+            echo '📌 第一遍构建已失败，继续注入'
+          fi
+          out_dirs="$(find "target/$RUST_TARGET/release/build" -maxdepth 1 -type d -name 'gpui-pre-windows-*' || true)"
+          if [ -z "$out_dirs" ]; then
+            echo '❌ 未找到 gpui-pre-windows 的构建目录（第一遍失败得太早），日志尾部：'
+            tail -n 40 first-pass.log
+            exit 1
+          fi
+          echo "📌 gpui-pre-windows 构建目录：$out_dirs"
+          for d in $out_dirs; do
+            cp .gitea/data/gpui-pre-windows-0.3.15/shaders_bytes.rs "$d/out/shaders_bytes.rs"
+            echo "✅ 已注入：$d/out/shaders_bytes.rs"
+          done
+
       - name: 🦀 交叉编译 Windows x64
         shell: bash
         run: |
           set -euo pipefail
           echo "📌 交叉编译目标：$RUST_TARGET"
-          # gpui-pre-windows 的 release 版要求在 Windows 主机用 fxc.exe 预编译 HLSL
-          # （其 build.rs 按 cfg(target_os="windows") 即主机平台门控，Linux 主机上
-          # 直接跳过，OUT_DIR 里不会生成 shaders_bytes.rs，编译必失败）。仅对该包
-          # 开 debug-assertions 可切换到运行时 D3DCompile 路径（纯 Rust windows
-          # crate API），绕开 fxc.exe；其余包仍是标准 release，原生构建不受影响。
-          cargo xwin build --release --target "$RUST_TARGET" \
-            --config 'profile.release.package."gpui-pre-windows".debug-assertions=true'
+          cargo xwin build --release --target "$RUST_TARGET"
           echo "✅ 交叉编译完成：target/$RUST_TARGET/release/quick-paste.exe"
 
       # 产物是 Windows PE 文件，无法在 Linux 上执行，用 od 直接读 PE 头校验：
