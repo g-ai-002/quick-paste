@@ -216,7 +216,7 @@ pwsh -File scripts/package.ps1 -Arch x64 -PackageType both
 产物位于 `target\packages\x86_64-pc-windows-msvc\`：
 
 - `quick-paste_<版本>_x64-setup.exe`：NSIS 安装包
-- `quick-paste_<版本>_x64-portable.zip`：便携包（exe、VC 运行库、README、LICENSE）
+- `quick-paste_<版本>_x64-portable.zip`：便携包（exe、README、LICENSE）
 
 仓库自带 GitHub Actions 工作流（`.github/workflows/build.yml`），仅支持手动触发：
 

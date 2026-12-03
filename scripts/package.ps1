@@ -8,8 +8,6 @@ param(
     [ValidateSet('installer', 'portable', 'both')]
     [string]$PackageType = 'both',
 
-    [string]$RuntimeDirectory,
-
     [switch]$SkipBuild
 )
 
@@ -45,43 +43,8 @@ function Assert-WindowsArchitecture {
     }
 }
 
-function Find-WindowsRuntime {
-    param([string]$Architecture)
-
-    $directory = $RuntimeDirectory
-    if (!$directory) {
-        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-        if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) {
-            throw '找不到 Visual Studio Installer，请使用 -RuntimeDirectory 指定对应架构的 MSVC CRT 可再分发目录'
-        }
-        $installations = & $vswhere -products '*' -property installationPath
-        if ($LASTEXITCODE -ne 0) {
-            throw '无法查询 Visual Studio 安装目录'
-        }
-        $candidates = foreach ($installation in $installations) {
-            $redistRoot = Join-Path $installation 'VC/Redist/MSVC'
-            if (Test-Path -LiteralPath $redistRoot -PathType Container) {
-                Get-ChildItem -LiteralPath $redistRoot -Directory |
-                    Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
-                    ForEach-Object {
-                        $crtDirectory = Join-Path $_.FullName "$Architecture/Microsoft.VC143.CRT"
-                        if (Test-Path -LiteralPath $crtDirectory -PathType Container) {
-                            [pscustomobject]@{ Version = [version]$_.Name; Directory = $crtDirectory }
-                        }
-                    }
-            }
-        }
-        $directory = ($candidates | Sort-Object Version -Descending | Select-Object -First 1).Directory
-    }
-    if (!$directory -or !(Test-Path -LiteralPath (Join-Path $directory 'vcruntime140.dll') -PathType Leaf)) {
-        throw "找不到 $Architecture 的 MSVC 可再分发运行库，请安装对应 Visual Studio C++ 组件，或使用 -RuntimeDirectory 指定 Microsoft.VC143.CRT 目录"
-    }
-    $runtimeFiles = @(Get-Item -LiteralPath (Join-Path $directory 'vcruntime140.dll'))
-    foreach ($runtimeFile in $runtimeFiles) {
-        Assert-WindowsArchitecture -Path $runtimeFile.FullName -Architecture $Architecture
-    }
-    return $runtimeFiles
-}
+# exe 已通过 .cargo/config.toml 的 target-feature=+crt-static 静态链接 CRT，
+# 不再需要查找与打包 VC++ Redistributable（vcruntime140.dll 等）。
 
 Push-Location -LiteralPath $projectRoot
 try {
@@ -160,7 +123,6 @@ try {
         }
 
         Assert-WindowsArchitecture -Path $binaryPath -Architecture $architecture
-        $runtimeFiles = @(Find-WindowsRuntime -Architecture $architecture)
 
         # 直接传入配置，避免打包器忽略 --binaries-dir 后选错架构目录。
         $config = $package.metadata.packager | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
@@ -171,9 +133,6 @@ try {
         $config['outDir'] = $outputDirectory
         $config['targetTriple'] = $target
         $config['formats'] = @('nsis')
-        if ($runtimeFiles.Count -gt 0) {
-            $config['resources'] = @($config['resources'] | Where-Object { $null -ne $_ }) + @($runtimeFiles.FullName)
-        }
 
         if ($createInstaller) {
             $configJson = ConvertTo-Json -InputObject $config -Depth 20 -Compress
@@ -198,9 +157,6 @@ try {
             try {
                 New-Item -ItemType Directory -Path $portableRoot | Out-Null
                 Copy-Item -LiteralPath $binaryPath -Destination $portableRoot
-                foreach ($runtimeFile in $runtimeFiles) {
-                    Copy-Item -LiteralPath $runtimeFile.FullName -Destination $portableRoot
-                }
                 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $portableRoot
                 Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $portableRoot
                 $assetsDirectory = Join-Path $projectRoot 'assets'
