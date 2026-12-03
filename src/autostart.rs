@@ -7,6 +7,7 @@ pub(crate) const AUTOSTART_ARGUMENT: &str = "--autostart";
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
+    use super::AUTOSTART_ARGUMENT;
     use std::{env, io, path::Path};
 
     use windows::{
