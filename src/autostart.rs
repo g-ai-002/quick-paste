@@ -1,6 +1,10 @@
 //! Windows 当前用户登录自启：注册计划任务（管理员模式以最高权限令牌运行，
 //! 登录后直接提权、不再弹 UAC），并清理旧版注册表 Run 键值。
 
+/// 计划任务启动实例时携带的参数；用于识别「开机自启」这一启动来源
+/// （app.rs 据此不弹主窗口）。
+pub(crate) const AUTOSTART_ARGUMENT: &str = "--autostart";
+
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use std::{env, io, path::Path};
@@ -131,7 +135,7 @@ mod windows_impl {
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
   </Settings>
   <Actions Context="CurrentUser">
-    <Exec><Command>{executable}</Command></Exec>
+    <Exec><Command>{executable}</Command><Arguments>{AUTOSTART_ARGUMENT}</Arguments></Exec>
   </Actions>
 </Task>"#
         )
@@ -162,6 +166,7 @@ mod windows_impl {
                 assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
                 assert_eq!(xml.matches(r"<UserId>电脑\用户&amp;测试</UserId>").count(), 2);
                 assert!(xml.contains(r"<Command>C:\剪贴板 &amp; 工具\QuickPaste.exe</Command>"));
+                assert!(xml.contains(&format!("<Arguments>{AUTOSTART_ARGUMENT}</Arguments>")));
                 assert!(xml.contains(
                     "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
                 ));

@@ -49,6 +49,10 @@ impl Global for InstanceGuard {}
 
 pub fn run() {
     let paths = AppPaths::discover();
+    // 计划任务以 --autostart 启动实例（见 autostart::AUTOSTART_ARGUMENT），
+    // 据此区分「开机自启」与「手动启动」。
+    let launched_by_autostart =
+        std::env::args().any(|arg| arg == autostart::AUTOSTART_ARGUMENT);
 
     if let Err(error) = fs::create_dir_all(&paths.data_dir) {
         append_log(
@@ -74,6 +78,14 @@ pub fn run() {
         std::env::current_exe()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|error| format!("<无法获取：{error}>"))
+    ));
+    logging::write(format!(
+        "启动方式：{}",
+        if launched_by_autostart {
+            "开机自启"
+        } else {
+            "手动启动"
+        }
     ));
     logging::write(format!("数据目录：{}", paths.data_dir.display()));
     logging::write(format!("本地状态：{}", paths.memos.display()));
@@ -179,7 +191,9 @@ pub fn run() {
                 initial_settings.window_width,
                 initial_settings.window_height,
             );
-            if !initial_settings.start_hidden {
+            // 开机自启的实例只注册热键与托盘并常驻，不在登录时弹出主窗口；
+            // 手动启动照常显示（设置里的「启动时隐藏窗口」仍然优先）。
+            if !initial_settings.start_hidden && !launched_by_autostart {
                 paste::show_main_window();
             }
 
