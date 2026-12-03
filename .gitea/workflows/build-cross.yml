@@ -58,56 +58,8 @@ jobs:
           echo "🔧 clang-cl：$(clang-cl --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🔗 lld-link：$(lld-link --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🗜️ 7z：$(command -v 7z || echo '未找到')"
-          echo "🧩 llvm-rc：$(command -v llvm-rc || echo '未找到，下一步补装')"
-          echo "📚 libssl-dev：$(dpkg -s libssl-dev >/dev/null 2>&1 && echo 已安装 || echo 未安装，下一步补装)"
-
-      # 镜像未内置的两个依赖在此兜底（镜像重建后这两项都会自动跳过）：
-      # - llvm-rc：build.rs 与 gpui-pre 都用 embed-resource 编译 Windows 资源，交叉
-      #   编译时只认 PATH 里的字面量 llvm-rc（或 RC 环境变量，但全局 RC 会让宿主
-      #   构建也尝试编译资源，故只用 PATH 软链），版本化二进制不算数。
-      # - libssl-dev：ureq 启用 native-tls，Linux 上落 OpenSSL，宿主 cargo test 的
-      #   openssl-sys 编译需要其头文件。
-      - name: 📦 补装缺失的编译依赖
-        shell: bash
-        run: |
-          set -euo pipefail
-          need=()
-          # llvm-rc：embed-resource 交叉编译 Windows 资源需要，镜像若未内置则补齐：
-          # PATH 字面量 → 镜像内版本化二进制软链 → apt 安装 llvm。
-          if command -v llvm-rc >/dev/null 2>&1; then
-            echo "🧩 资源编译器：llvm-rc（$(command -v llvm-rc)）"
-          else
-            rc_path="$(find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1 || true)"
-            if [ -n "$rc_path" ]; then
-              echo "🧩 资源编译器（版本化二进制）：$rc_path"
-              ln -sf "$(readlink -f "$rc_path")" /usr/local/bin/llvm-rc
-            else
-              echo '📥 镜像未内置 llvm-rc，通过 apt 安装 llvm ...'
-              need+=(llvm)
-            fi
-          fi
-          # libssl-dev：ureq 启用 native-tls，Linux 宿主 cargo test 需要 OpenSSL 头文件。
-          if ! dpkg -s libssl-dev >/dev/null 2>&1; then
-            echo '📥 未安装 libssl-dev，通过 apt 补装 ...'
-            need+=(libssl-dev)
-          fi
-          if [ ${#need[@]} -gt 0 ]; then
-            apt-get update
-            apt-get install -y --no-install-recommends "${need[@]}"
-          else
-            echo '✅ 编译依赖齐全'
-          fi
-          # apt 安装后也可能只有版本化二进制（如 llvm-rc-21），统一软链成字面量
-          # llvm-rc 供 embed-resource 的 PATH 探测找到。注意不要写全局 RC 环境变量：
-          # embed-resource 一旦见到 RC 就会对任何目标（含 Linux 宿主构建）尝试编译
-          # 资源，宿主 cargo test 会因此走错分支（本应 no-op 却去跑 llvm-rc）。
-          rc="$(command -v llvm-rc || find /usr/bin /usr/lib/llvm-* -maxdepth 4 -name 'llvm-rc*' 2>/dev/null | head -n1 || true)"
-          if [ -z "$rc" ]; then
-            echo '❌ 补装后仍未找到 llvm-rc，embed-resource 将无法编译 Windows 资源'
-            exit 1
-          fi
-          ln -sf "$(readlink -f "$rc")" /usr/local/bin/llvm-rc
-          llvm-rc -V '/?' | head -n 5 || true
+          echo "🧩 llvm-rc：$(command -v llvm-rc || echo '未找到')"
+          echo "📚 libssl-dev：$(dpkg -s libssl-dev >/dev/null 2>&1 && echo 已安装 || echo 未安装)"
 
       # Windows 专属模块经 cfg 门控自动排除；Windows 侧行为由 build.yml
       # （windows-rust runner）的 cargo test --release 覆盖，两边互补。
