@@ -2,6 +2,8 @@ name: 🧪 交叉编译验证（Ubuntu → Windows x64）
 
 # 验证性工作流：在 Ubuntu Rust Runner 上用 cargo-xwin 交叉编译出 Windows x64
 # 产物，不承担发布职责；发布仍走 build.yml（windows-rust Runner）。
+# 编译通过后沿用 package.ps1 的产物形态打包出 *-setup.exe 与 *-portable.zip，
+# 验证 Linux 主机（系统 makensis + 预置 NSIS 插件）也能产出与原生构建一致的安装包。
 on:
   workflow_dispatch:
 
@@ -58,6 +60,8 @@ jobs:
           echo "🔧 clang-cl：$(clang-cl --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🔗 lld-link：$(lld-link --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🗜️ 7z：$(command -v 7z || echo '未找到')"
+          echo "🧰 makensis：$(command -v makensis || echo '未找到')"
+          echo "📦 cargo-packager：$(cargo packager --version 2>/dev/null || echo '未找到')"
           echo "🧩 llvm-rc：$(command -v llvm-rc || echo '未找到')"
           echo "📚 libssl-dev：$(dpkg -s libssl-dev >/dev/null 2>&1 && echo 已安装 || echo 未安装)"
 
@@ -141,10 +145,66 @@ jobs:
           fi
           echo '✅ 已确认产物为 Windows x64 GUI 程序（不会显示终端窗口）'
 
+      # 沿用 scripts/package.ps1 的产物形态：NSIS 安装包 + 便携 ZIP。Linux 主机上
+      # cargo-packager 的 NSIS 分支调用系统 makensis（镜像 apt 包 nsis），两个 NSIS
+      # 插件 DLL 由镜像构建期预置进 cargo-packager 缓存（modules/rust.sh 的
+      # install_nsis_tools），job 内无需再下载。portable 的暂存与压缩逻辑与
+      # package.ps1 同构。
+      - name: 🧰 打包 setup 与 portable
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
+          if [ -z "$version" ]; then
+            echo '❌ 无法从 Cargo.toml 解析版本号'
+            exit 1
+          fi
+          packages_dir="target/$RUST_TARGET/packages"
+          # 产物目录可能随 target 缓存残留旧版本安装包，先清空避免校验数量不符。
+          rm -rf "$packages_dir"
+          mkdir -p "$packages_dir"
+
+          echo '📦 打包 NSIS 安装包...'
+          cargo packager --release --target "$RUST_TARGET" --formats nsis --out-dir "$packages_dir"
+
+          echo '📦 打包 portable ZIP...'
+          product_name='备忘快贴'
+          stage_root="$packages_dir/.portable-stage"
+          mkdir -p "$stage_root/$product_name"
+          cp "target/$RUST_TARGET/release/quick-paste.exe" "$stage_root/$product_name/"
+          cp README.md LICENSE "$stage_root/$product_name/"
+          cp -a assets "$stage_root/$product_name/"
+          7z a -tzip "$packages_dir/quick-paste_${version}_x64-portable.zip" "$stage_root/$product_name"
+          rm -rf "$stage_root"
+          echo "✅ 打包完成：$packages_dir"
+
+      - name: 🧾 校验 setup 与 portable 产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages_dir="target/$RUST_TARGET/packages"
+          setup_count=$(find "$packages_dir" -maxdepth 1 -name '*-setup.exe' | wc -l)
+          portable_count=$(find "$packages_dir" -maxdepth 1 -name '*-portable.zip' | wc -l)
+          if [ "$setup_count" -ne 1 ] || [ "$portable_count" -ne 1 ]; then
+            echo "❌ 打包产物数量错误：setup=$setup_count portable=$portable_count"
+            find "$packages_dir" -type f -ls
+            exit 1
+          fi
+          for file in "$packages_dir"/*; do
+            if [ ! -s "$file" ]; then
+              echo "❌ 打包产物为空：$file"
+              exit 1
+            fi
+          done
+          echo '📊 待上传产物：'
+          ls -l "$packages_dir"
+
       - name: ⬆️ 上传构建产物
         uses: actions/gitea-upload-artifact@v4
         with:
           name: quick-paste-windows-x64-cross
-          path: target/x86_64-pc-windows-msvc/release/quick-paste.exe
+          path: |
+            target/x86_64-pc-windows-msvc/packages/*-setup.exe
+            target/x86_64-pc-windows-msvc/packages/*-portable.zip
           if-no-files-found: error
           retention-days: 1
