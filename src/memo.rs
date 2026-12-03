@@ -51,11 +51,20 @@ pub enum MemoError {
     Format(String),
 }
 
-/// 读取备忘录；文件不存在时创建一份空列表并返回空列表。
+/// 首次使用（数据文件还不存在时）写入的示例文件，构建时打包进程序。
+///
+/// 示例与普通记录一样保存在数据文件里，可自由编辑或删除；
+/// 文件已存在（包括被清空）时不会重新写入。
+const EXAMPLES_YAML: &str = include_str!("../memos.example.yaml");
+
+/// 读取备忘录；文件不存在时把内置示例原样写入（保留注释）并返回其中的记录。
 pub fn load_or_create(path: &Path) -> Result<Vec<Memo>, MemoError> {
     if !path.exists() {
-        save(path, &[])?;
-        return Ok(Vec::new());
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, EXAMPLES_YAML)?;
+        return parse(EXAMPLES_YAML);
     }
 
     let content = fs::read_to_string(path)?;
@@ -520,16 +529,29 @@ memos:
     }
 
     #[test]
-    fn creates_missing_file_as_empty_list() {
+    fn creates_missing_file_with_example_memos() {
         let directory = tempfile::tempdir().expect("temp dir");
         let path = directory.path().join("nested").join("memos.yaml");
 
         let memos = load_or_create(&path).expect("load");
-        assert!(memos.is_empty());
+        assert_eq!(memos.len(), 4);
         assert!(path.exists());
 
         let content = fs::read_to_string(&path).expect("read");
-        assert!(content.contains("memos: []"));
+        assert!(content.contains("memos:"));
+        assert!(content.contains("设置 → 数据源"));
+        // 原样写入的文件应保留示例里的说明注释。
+        assert!(content.contains("# 单行备忘录"));
+    }
+
+    #[test]
+    fn does_not_reseed_examples_when_file_exists_but_empty() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("memos.yaml");
+
+        save(&path, &[]).expect("save");
+        let memos = load_or_create(&path).expect("load");
+        assert!(memos.is_empty());
     }
 
     #[test]

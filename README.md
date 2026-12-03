@@ -140,6 +140,10 @@ GitLab / Gitea 使用自签名 HTTPS 证书时，先把 CA 证书导入 Windows
 - 远端数据源启动时先显示本地缓存，再在后台拉取远端文件；网络失败时保留缓存并提示。
 - 外部修改数据源后，点右下角刷新按钮，或重新按热键唤出窗口即可重新加载。
 - 程序不会改写数据源；没有找到本地数据源时，本地状态文件同时充当数据源。
+- 首次使用且没有任何数据文件时，程序会把打包进可执行文件的内置示例
+  （4 条记录：单行、多行、带备注与标签、数据源配置入口）原样写入本地状态文件，
+  在主界面起引导作用；示例与普通记录一样，可自行编辑或删除，
+  文件已存在时不会重复写入。
 
 格式是纯文本 YAML：
 
@@ -249,6 +253,7 @@ assets/logo.svg         备忘纸 + 图钉 logo（界面与 README 用）
 assets/logo.png         备用位图（512×512），托盘图标从它缩放生成
 assets/icon.ico         安装包与可执行文件图标
 assets/icon.rc          exe 资源定义，build.rs 借此把图标嵌入可执行文件
+memos.example.yaml      首次运行的内置示例记录，memo.rs 用 include_str! 打包进 exe
 scripts/package.ps1     setup + portable 打包
 scripts/generate-icon.ps1  从 logo 设计生成 PNG / ICO
 ```
