@@ -1,0 +1,115 @@
+name: 🧪 交叉编译验证（Ubuntu → Windows x64）
+
+# 验证性工作流：在 Ubuntu Rust Runner 上用 cargo-xwin 交叉编译出 Windows x64
+# 产物，不承担发布职责；发布仍走 build.yml（windows-rust Runner）。
+on:
+  workflow_dispatch:
+
+run-name: 🧪 交叉编译 Windows x64 · ${{ github.ref_name }}
+
+concurrency:
+  group: build-cross-${{ github.sha }}
+  cancel-in-progress: true
+
+env:
+  APP_NAME: ${{ github.event.repository.name }}
+  CARGO_TERM_COLOR: always
+  # Cargo 稀疏索引镜像地址，可在 Gitea 仓库/组织变量中设置 CARGO_SPARSE_REGISTRY 覆盖。
+  CARGO_SPARSE_REGISTRY: ${{ vars.CARGO_SPARSE_REGISTRY || 'http://192.168.31.120:1001/crates-index/' }}
+  # 交叉编译目标：Windows x64（MSVC ABI）。
+  RUST_TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  build:
+    runs-on: ubuntu-rust
+    name: 🔨 交叉编译 Windows x64
+    permissions:
+      contents: read
+    timeout-minutes: 180
+    steps:
+      - name: 📥 检出代码
+        uses: actions/checkout@v6
+
+      - name: 🪞 配置 Cargo 镜像源
+        shell: bash
+        run: |
+          set -euo pipefail
+          registry="${CARGO_SPARSE_REGISTRY:?CARGO_SPARSE_REGISTRY 未设置或为空}"
+          case "$registry" in
+            sparse+*) ;;
+            *) registry="sparse+$registry" ;;
+          esac
+          echo "📌 使用 Cargo 镜像索引：$registry"
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          {
+            printf '[source.crates-io]\nreplace-with = "mirrorproxy"\n\n[source.mirrorproxy]\nregistry = "%s"\n' "$registry"
+          } > "$cargo_home/config.toml"
+          echo "✅ Cargo 镜像配置已写入：$cargo_home/config.toml"
+          cat "$cargo_home/config.toml"
+
+      - name: 🩺 环境诊断
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "🦀 rustc：$(rustc --version)"
+          echo "🦀 cargo：$(cargo --version)"
+          echo "🪟 cargo-xwin：$(cargo xwin --version 2>/dev/null || echo '未找到')"
+          echo "🔧 clang-cl：$(clang-cl --version 2>/dev/null | head -n1 || echo '未找到')"
+          echo "🔗 lld-link：$(lld-link --version 2>/dev/null | head -n1 || echo '未找到')"
+          echo "🗜️ 7z：$(command -v 7z || echo '未找到')"
+          # build.rs 用 embed-resource 嵌入图标，交叉编译时依赖 RC 指向资源编译器。
+          if command -v llvm-rc >/dev/null 2>&1; then
+            echo "🧩 资源编译器：llvm-rc（$(command -v llvm-rc)）"
+          elif rc_path=$(find /usr/bin /usr/lib/llvm-* -maxdepth 3 -name 'llvm-rc*' 2>/dev/null | head -n1) && [ -n "$rc_path" ]; then
+            echo "🧩 资源编译器：$rc_path"
+            echo "RC=$rc_path" >> "$GITHUB_ENV"
+          else
+            echo "⚠️ 未找到 llvm-rc，build.rs 嵌入图标阶段可能失败"
+          fi
+
+      - name: 🦀 交叉编译 Windows x64
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "📌 交叉编译目标：$RUST_TARGET"
+          cargo xwin build --release --target "$RUST_TARGET"
+          echo "✅ 交叉编译完成：target/$RUST_TARGET/release/quick-paste.exe"
+
+      # 产物是 Windows PE 文件，无法在 Linux 上执行，用 od 直接读 PE 头校验：
+      # 偏移 0x3c 读 e_lfanew，签名后 +4 读 Machine，+24+68 读 Subsystem。
+      - name: 🩺 校验 PE 产物为 Windows x64 GUI 程序
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="target/$RUST_TARGET/release/quick-paste.exe"
+          if [ ! -s "$exe" ]; then
+            echo "❌ 产物不存在或为空：$exe"
+            exit 1
+          fi
+          pe_offset=$(od -An -tu4 -j60 -N4 "$exe" | tr -d ' ')
+          signature=$(od -An -tx1 -j"$pe_offset" -N4 "$exe" | tr -d ' ')
+          machine=$(od -An -tu2 -j$((pe_offset + 4)) -N2 "$exe" | tr -d ' ')
+          subsystem=$(od -An -tu2 -j$((pe_offset + 92)) -N2 "$exe" | tr -d ' ')
+          echo "📊 PE 头信息：签名=$signature 架构=$machine 子系统=$subsystem"
+          if [ "$signature" != "50450000" ]; then
+            echo "❌ 产物不是有效的 PE 文件"
+            exit 1
+          fi
+          if [ "$machine" != "34404" ]; then
+            echo "❌ 产物不是 x64 架构（期望 Machine=0x8664=34404），当前值：$machine"
+            exit 1
+          fi
+          if [ "$subsystem" != "2" ]; then
+            echo "❌ 产物未使用 Windows GUI 子系统（期望 2），当前值：$subsystem"
+            exit 1
+          fi
+          echo '✅ 已确认产物为 Windows x64 GUI 程序（不会显示终端窗口）'
+
+      - name: ⬆️ 上传构建产物
+        uses: actions/gitea-upload-artifact@v4
+        with:
+          name: quick-paste-windows-x64-cross
+          path: target/x86_64-pc-windows-msvc/release/quick-paste.exe
+          if-no-files-found: error
+          retention-days: 1
