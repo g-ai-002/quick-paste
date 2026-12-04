@@ -1438,7 +1438,7 @@ impl Render for MemoApp {
 
         // 清除按钮等程序化改值不会发 Change 事件，这里按实际内容兜底同步过滤词。
         if self.search.read(cx).value() != self.filter.as_str() {
-            self.filter = self.search.read(cx).value().to_owned();
+            self.filter = self.search.read(cx).value().to_string();
             self.refresh_filter();
             self.scroll_to_top();
         }
