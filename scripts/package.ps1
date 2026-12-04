@@ -163,7 +163,14 @@ try {
                 if (Test-Path -LiteralPath $assetsDirectory -PathType Container) {
                     Copy-Item -LiteralPath $assetsDirectory -Destination $portableRoot -Recurse
                 }
-                Compress-Archive -LiteralPath $portableRoot -DestinationPath $archivePath -CompressionLevel Optimal -Force
+                # Compress-Archive 传绝对路径时会把盘符后的整条目录链写进 ZIP；
+                # 切到暂存目录用相对路径压缩，保证 ZIP 顶层只有 备忘快贴/。
+                Push-Location -LiteralPath $stageDirectory
+                try {
+                    Compress-Archive -LiteralPath $productName -DestinationPath $archivePath -CompressionLevel Optimal -Force
+                } finally {
+                    Pop-Location
+                }
                 if (!(Test-Path -LiteralPath $archivePath -PathType Leaf) -or (Get-Item -LiteralPath $archivePath).Length -eq 0) {
                     throw "便携 ZIP 生成失败：$archivePath"
                 }

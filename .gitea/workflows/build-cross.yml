@@ -61,6 +61,7 @@ jobs:
           echo "🔗 lld-link：$(lld-link --version 2>/dev/null | head -n1 || echo '未找到')"
           echo "🗜️ 7z：$(command -v 7z || echo '未找到')"
           echo "🧰 makensis：$(command -v makensis || echo '未找到')"
+          echo "🧰 makensis.exe：$(command -v makensis.exe || echo '未找到（打包前会补垫片）')"
           echo "📦 cargo-packager：$(cargo packager --version 2>/dev/null || echo '未找到')"
           echo "🧩 llvm-rc：$(command -v llvm-rc || echo '未找到')"
           echo "📚 libssl-dev：$(dpkg -s libssl-dev >/dev/null 2>&1 && echo 已安装 || echo 未安装)"
@@ -145,8 +146,27 @@ jobs:
           fi
           echo '✅ 已确认产物为 Windows x64 GUI 程序（不会显示终端窗口）'
 
-      # 沿用 scripts/package.ps1 的产物形态：NSIS 安装包 + 便携 ZIP。Linux 主机上
-      # cargo-packager 的 NSIS 分支调用系统 makensis（镜像 apt 包 nsis），两个 NSIS
+      # cargo-packager 0.11.8 的 NSIS 分支在 Linux 主机上也按 Windows 命名调
+      # makensis.exe；镜像 apt 包 nsis 只提供 Linux 的 makensis，这里补一个
+      # 同名 shell 垫片透传调用，无需改镜像。
+      - name: 🔗 补 makensis.exe 兼容垫片
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v makensis.exe >/dev/null 2>&1; then
+            echo "📌 已存在 makensis.exe：$(command -v makensis.exe)"
+            exit 0
+          fi
+          if ! command -v makensis >/dev/null 2>&1; then
+            echo '❌ 未找到 makensis，请检查镜像是否安装了 nsis 包'
+            exit 1
+          fi
+          shim=/usr/local/bin/makensis.exe
+          printf '#!/bin/sh\nexec makensis "$@"\n' > "$shim"
+          chmod +x "$shim"
+          echo "✅ 已创建垫片：$shim -> makensis"
+
+      # 沿用 scripts/package.ps1 的产物形态：NSIS 安装包 + 便携 ZIP。两个 NSIS
       # 插件 DLL 由镜像构建期预置进 cargo-packager 缓存（modules/rust.sh 的
       # install_nsis_tools），job 内无需再下载。portable 的暂存与压缩逻辑与
       # package.ps1 同构。
@@ -174,7 +194,10 @@ jobs:
           cp "target/$RUST_TARGET/release/quick-paste.exe" "$stage_root/$product_name/"
           cp README.md LICENSE "$stage_root/$product_name/"
           cp -a assets "$stage_root/$product_name/"
-          7z a -tzip "$packages_dir/quick-paste_${version}_x64-portable.zip" "$stage_root/$product_name"
+          # 7z 会把命令行里给的目录前缀原样写进 ZIP；切到暂存目录用相对路径压，
+          # 保证 ZIP 顶层只有 备忘快贴/，解压后不会先铺出 target/... 目录链。
+          archive="$PWD/$packages_dir/quick-paste_${version}_x64-portable.zip"
+          ( cd "$stage_root" && 7z a -tzip "$archive" "$product_name" )
           rm -rf "$stage_root"
           echo "✅ 打包完成：$packages_dir"
 
