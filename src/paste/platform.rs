@@ -25,14 +25,15 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             GetMessageW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-            GetWindowThreadProcessId, GWL_EXSTYLE, HWINEVENTHOOK, IsIconic, IsWindow,
-            IsWindowVisible, MSG, SetForegroundWindow, SetWinEventHook, SetWindowLongPtrW,
-            SetWindowPos, ShowWindow, ShowWindowAsync, EVENT_SYSTEM_FOREGROUND,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
-            SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_APPWINDOW,
-            WS_EX_TOOLWINDOW,
+            GetWindowThreadProcessId, GWL_EXSTYLE, IsIconic, IsWindow, IsWindowVisible, MSG,
+            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync,
+            EVENT_SYSTEM_FOREGROUND, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT,
+            WINEVENT_SKIPOWNPROCESS, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         },
     },
+    // SetWinEventHook / HWINEVENTHOOK 属于 WinEvents API 组，在 Accessibility 模块。
+    UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook},
 };
 
 static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
