@@ -6,7 +6,7 @@
 //! 这两个值。
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -77,21 +77,40 @@ pub fn load(path: &Path) -> Result<Vec<Memo>, MemoError> {
     parse(&content)
 }
 
+/// 序列化为带说明头的 YAML 文本。
+fn to_document(memos: &[Memo]) -> Result<String, MemoError> {
+    let document = MemoDocument { memos };
+    let yaml = serde_yaml::to_string(&document)?;
+    Ok(format!("{HEADER}{yaml}"))
+}
+
 /// 以原子方式写入备忘录文件。
 pub fn save(path: &Path, memos: &[Memo]) -> Result<(), MemoError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let document = MemoDocument { memos };
-    let yaml = serde_yaml::to_string(&document)?;
-    let content = format!("{}{}", HEADER, yaml);
+    let content = to_document(memos)?;
 
     let mut file = AtomicWriteFile::open(path)?;
     file.write_all(content.as_bytes())?;
     file.as_file().sync_all()?;
     file.commit()?;
     Ok(())
+}
+
+/// 与磁盘上内容一致时跳过写入；返回是否实际写盘。
+///
+/// 行尾按 CRLF / LF 等同比较，Windows 文本编辑器保存的文件不会被反复重写。
+pub fn save_if_changed(path: &Path, memos: &[Memo]) -> Result<bool, MemoError> {
+    let content = to_document(memos)?;
+    let unchanged = fs::read_to_string(path)
+        .is_ok_and(|existing| existing.replace("\r\n", "\n") == content);
+    if unchanged {
+        return Ok(false);
+    }
+    save(path, memos)?;
+    Ok(true)
 }
 
 /// 解析 YAML。既接受 `memos:` 映射，也接受顶层的记录列表。
@@ -154,10 +173,16 @@ pub fn sort_for_display(memos: &mut [Memo]) {
 /// 以 `source` 的 text / description / tags 为准，优先沿用 `local` 的
 /// usage_count / is_pinned。
 pub fn merge(source: &[Memo], local: &[Memo]) -> Vec<Memo> {
+    // 按文本建索引避免逐条线性查找；text 重复时沿用首次出现的记录。
+    let states: HashMap<&str, &Memo> =
+        local.iter().fold(HashMap::new(), |mut map, memo| {
+            map.entry(memo.text.as_str()).or_insert(memo);
+            map
+        });
     source
         .iter()
         .map(|memo| {
-            let state = local.iter().find(|local| local.text == memo.text);
+            let state = states.get(memo.text.as_str());
             Memo {
                 text: memo.text.clone(),
                 description: memo.description.clone(),
@@ -552,6 +577,30 @@ memos:
         save(&path, &[]).expect("save");
         let memos = load_or_create(&path).expect("load");
         assert!(memos.is_empty());
+    }
+
+    #[test]
+    fn save_if_changed_skips_identical_content() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("memos.yaml");
+        let memos = vec![memo("第一条", 1, true, &["工作"])];
+
+        save(&path, &memos).expect("save");
+        let before = fs::read_to_string(&path).expect("read");
+
+        // 内容一致时跳过写入，文件保持原样。
+        assert!(!save_if_changed(&path, &memos).expect("save_if_changed"));
+        assert_eq!(fs::read_to_string(&path).expect("read"), before);
+
+        // 内容变化时写入新内容。
+        let changed = vec![memo("第一条", 2, true, &["工作"])];
+        assert!(save_if_changed(&path, &changed).expect("save_if_changed"));
+        assert_eq!(load(&path).expect("load"), changed);
+
+        // CRLF 行尾也视为相同内容。
+        let crlf_path = directory.path().join("crlf.yaml");
+        fs::write(&crlf_path, before.replace('\n', "\r\n")).expect("write");
+        assert!(!save_if_changed(&crlf_path, &memos).expect("save_if_changed"));
     }
 
     #[test]

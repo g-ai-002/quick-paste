@@ -7,6 +7,7 @@
 use std::{
     io::Read as _,
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -284,6 +285,32 @@ pub fn load_merged(
     Ok(memos)
 }
 
+static REMOTE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+/// 复用同一个 Agent，避免每次拉取都重建 TLS 上下文。
+/// ureq 3 的 Agent 内部是 Arc，clone 很廉价。
+fn remote_agent() -> ureq::Agent {
+    REMOTE_AGENT
+        .get_or_init(|| {
+            ureq::Agent::new_with_config(
+                ureq::Agent::config_builder()
+                    .timeout_connect(Some(CONNECT_TIMEOUT))
+                    .timeout_recv_response(Some(READ_TIMEOUT))
+                    .timeout_recv_body(Some(READ_TIMEOUT))
+                    .user_agent(concat!("quick-paste/", env!("CARGO_PKG_VERSION")))
+                    // 自签名 HTTPS 证书靠 Windows 系统证书库校验，必须显式选择
+                    // NativeTls；ureq 3 的默认 rustls 只信任内置 webpki 根证书。
+                    .tls_config(
+                        ureq::tls::TlsConfig::builder()
+                            .provider(ureq::tls::TlsProvider::NativeTls)
+                            .build(),
+                    )
+                    .build(),
+            )
+        })
+        .clone()
+}
+
 fn fetch_remote(kind: SourceKind, url: &str, token: &str) -> Result<Vec<memo::Memo>, SourceError> {
     let endpoint = request_url(kind, url, token);
     logging::write(format!(
@@ -292,21 +319,7 @@ fn fetch_remote(kind: SourceKind, url: &str, token: &str) -> Result<Vec<memo::Me
         redact_url(url)
     ));
 
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(READ_TIMEOUT))
-            .timeout_recv_body(Some(READ_TIMEOUT))
-            .user_agent(concat!("quick-paste/", env!("CARGO_PKG_VERSION")))
-            // 自签名 HTTPS 证书靠 Windows 系统证书库校验，必须显式选择 NativeTls；
-            // ureq 3 的默认 rustls 只信任内置 webpki 根证书。
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::NativeTls)
-                    .build(),
-            )
-            .build(),
-    );
+    let agent = remote_agent();
     let mut request = agent.get(&endpoint);
 
     if !token.trim().is_empty() {

@@ -1,6 +1,7 @@
 mod smooth_scroll;
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -136,7 +137,7 @@ impl MemoApp {
             match source::load_merged(&content_source, &data_source, &data_path) {
                 Ok(memos) => {
                     load_date = Some(Self::today());
-                    if let Err(error) = memo::save(&data_path, &memos) {
+                    if let Err(error) = memo::save_if_changed(&data_path, &memos) {
                         logging::write(format!("启动时写入本地状态失败：{error}"));
                         notice = Some(format!("无法写入数据文件：{error}").into());
                     }
@@ -1025,19 +1026,21 @@ impl MemoApp {
             Ok(mut memos) => {
                 self.load_date = Some(Self::today());
                 // 后台读取期间用户可能刚粘贴或置顶，保留界面上的最新状态。
+                // 按文本建索引避免逐条线性查找；text 重复时沿用首次出现的记录。
+                let local_states: HashMap<&str, &memo::Memo> =
+                    self.memos.iter().fold(HashMap::new(), |mut map, current| {
+                        map.entry(current.text.as_str()).or_insert(current);
+                        map
+                    });
                 for memo in &mut memos {
-                    if let Some(current) = self
-                        .memos
-                        .iter()
-                        .find(|current| current.text == memo.text)
-                    {
+                    if let Some(current) = local_states.get(memo.text.as_str()) {
                         memo.usage_count = current.usage_count;
                         memo.is_pinned = current.is_pinned;
                     }
                 }
                 memo::sort_for_display(&mut memos);
 
-                let save_error = memo::save(&self.data_path, &memos).err();
+                let save_error = memo::save_if_changed(&self.data_path, &memos).err();
                 if let Some(error) = &save_error {
                     logging::write(format!("重新加载后写入本地状态失败：{error}"));
                 }
@@ -1419,9 +1422,6 @@ impl MemoApp {
 
 impl Render for MemoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(hwnd) = paste::window_hwnd(window) {
-            paste::set_main_window(hwnd);
-        }
         self.sync_settings(cx);
         self.sync_line_units(window);
         if self.pending_reload {
@@ -1437,9 +1437,8 @@ impl Render for MemoApp {
         }
 
         // 清除按钮等程序化改值不会发 Change 事件，这里按实际内容兜底同步过滤词。
-        let query = self.search.read(cx).value().to_string();
-        if query != self.filter {
-            self.filter = query;
+        if self.search.read(cx).value() != self.filter.as_str() {
+            self.filter = self.search.read(cx).value().to_owned();
             self.refresh_filter();
             self.scroll_to_top();
         }

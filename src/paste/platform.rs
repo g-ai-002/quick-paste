@@ -11,7 +11,7 @@ use super::PasteOutcome;
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
-    Foundation::{HWND, POINT, RECT},
+    Foundation::{HMODULE, HWND, POINT, RECT},
     Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
         MonitorFromWindow,
@@ -24,11 +24,13 @@ use windows::Win32::{
             KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
         },
         WindowsAndMessaging::{
-            GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-            GetWindowThreadProcessId, GWL_EXSTYLE, IsIconic, IsWindow, IsWindowVisible,
-            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync,
+            GetMessageW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, GWL_EXSTYLE, HWINEVENTHOOK, IsIconic, IsWindow,
+            IsWindowVisible, MSG, SetForegroundWindow, SetWinEventHook, SetWindowLongPtrW,
+            SetWindowPos, ShowWindow, ShowWindowAsync, EVENT_SYSTEM_FOREGROUND,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
-            SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_APPWINDOW,
+            WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -37,17 +39,47 @@ static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static LAST_TARGET: AtomicIsize = AtomicIsize::new(0);
 
 pub fn start_foreground_tracker() {
-    thread::Builder::new()
+    // 用 EVENT_SYSTEM_FOREGROUND 事件替代 120ms 轮询：只有前台真正切换时
+    // 才记录目标窗口，避免常驻线程反复查询。
+    let _ = thread::Builder::new()
         .name("quick-paste-foreground".to_owned())
-        .spawn(|| loop {
-            // SAFETY: GetForegroundWindow 只读取当前前台窗口句柄。
-            let foreground = unsafe { GetForegroundWindow() };
-            if !foreground.0.is_null() && !is_current_process(foreground) {
-                LAST_TARGET.store(foreground.0 as isize, Ordering::Relaxed);
+        .spawn(|| unsafe {
+            // SAFETY: 回调 foreground_event_proc 是静态函数，随进程存活；
+            // WINEVENT_OUTOFCONTEXT 要求在装钩子的线程上跑消息泵，否则收不到事件。
+            let hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                HMODULE(std::ptr::null_mut()),
+                Some(foreground_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+            if hook.0.is_null() {
+                return;
             }
-            thread::sleep(Duration::from_millis(120));
-        })
-        .ok();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+        });
+}
+
+unsafe extern "system" fn foreground_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if event != EVENT_SYSTEM_FOREGROUND || id_object != 0 {
+        // id_object == 0 即 OBJID_WINDOW，忽略菜单等对象的事件。
+        return;
+    }
+    if hwnd.0.is_null() || is_current_process(hwnd) {
+        return;
+    }
+    LAST_TARGET.store(hwnd.0 as isize, Ordering::Relaxed);
 }
 
 pub fn window_hwnd(window: &Window) -> Option<isize> {
