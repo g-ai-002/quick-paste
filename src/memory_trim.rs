@@ -131,4 +131,8 @@ mod imp {
     pub(crate) fn cancel_hidden_trim() {}
 }
 
-pub(crate) use imp::{cancel_hidden_trim, schedule_hidden_trim, schedule_startup_cleanup};
+// 只有 Windows 平台会隐藏/显示主窗口，另两项仅被 paste 模块使用；
+// 非 Windows 宿主（如交叉编译机的 cargo test）编译时保持不导出以免告警。
+pub(crate) use imp::schedule_startup_cleanup;
+#[cfg(target_os = "windows")]
+pub(crate) use imp::{cancel_hidden_trim, schedule_hidden_trim};
