@@ -11,7 +11,7 @@ use super::PasteOutcome;
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
-    Foundation::{HMODULE, HWND, POINT, RECT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
         MonitorFromWindow,
@@ -50,7 +50,7 @@ pub fn start_foreground_tracker() {
             let hook = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
-                HMODULE(std::ptr::null_mut()),
+                None,
                 Some(foreground_event_proc),
                 0,
                 0,
