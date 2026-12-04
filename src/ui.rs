@@ -1207,12 +1207,38 @@ impl MemoApp {
 
         match paste_action {
             settings::PasteAction::AutoPaste => {
-                if !paste::hide_then_paste(window) {
+                let (outcome_sender, outcome_receiver) = async_channel::unbounded();
+                if !paste::hide_then_paste(window, outcome_sender) {
                     self.notice =
                         Some("已复制到剪贴板；未找到可粘贴的窗口，请手动粘贴".into());
                     cx.notify();
                     return;
                 }
+                // 粘贴在后台线程完成，失败原因异步回传后再提示。
+                let weak = cx.entity().downgrade();
+                cx.spawn(async move |_this, cx| {
+                    let Ok(outcome) = outcome_receiver.recv().await else {
+                        return;
+                    };
+                    let message = match outcome {
+                        paste::PasteOutcome::Pasted => return,
+                        paste::PasteOutcome::TargetNotForeground => {
+                            "未能把前台交还给目标窗口（可能已关闭，或需要管理员权限）；\
+                             已复制到剪贴板，可手动粘贴"
+                        }
+                        paste::PasteOutcome::ModifiersNotReleased => {
+                            "修饰键迟迟未松开，已复制到剪贴板，请手动粘贴"
+                        }
+                        paste::PasteOutcome::SendInputFailed => {
+                            "模拟按键失败，已复制到剪贴板，请手动粘贴"
+                        }
+                    };
+                    let _ = weak.update(cx, |this, cx| {
+                        this.notice = Some(message.into());
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             settings::PasteAction::CopyOnly => {
                 paste::hide_window(window);

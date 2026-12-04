@@ -6,6 +6,8 @@ use std::{
     time::Duration,
 };
 
+use super::PasteOutcome;
+
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
@@ -280,8 +282,9 @@ pub fn is_main_window_visible() -> bool {
     unsafe { IsWindowVisible(HWND(main as *mut c_void)).as_bool() }
 }
 
-/// 隐藏本窗口并把 Ctrl+V 发到刚才的前台窗口。没有可用目标时返回 `false`。
-pub fn hide_then_paste(window: &Window) -> bool {
+/// 隐藏本窗口并把 Ctrl+V 发到刚才的前台窗口。没有可用目标时返回 `false`；
+/// 粘贴结果由后台线程通过 `outcome` 回传（无论成败都恰好发一次）。
+pub fn hide_then_paste(window: &Window, outcome: async_channel::Sender<PasteOutcome>) -> bool {
     let Some(target) = valid_target() else {
         return false;
     };
@@ -300,17 +303,26 @@ pub fn hide_then_paste(window: &Window) -> bool {
         .spawn(move || {
             // 热键可能还按着 Ctrl/Shift，等物理按键松开再模拟，避免再次触发本程序热键。
             if !wait_for_modifiers_released() {
+                let _ = outcome.try_send(PasteOutcome::ModifiersNotReleased);
                 return;
             }
             thread::sleep(Duration::from_millis(60));
 
             if !wait_until_foreground(target) {
+                let _ = outcome.try_send(PasteOutcome::TargetNotForeground);
                 return;
             }
 
             // SAFETY: 模拟的组合键只发给当前前台窗口。
             unsafe {
-                let _ = send_ctrl_v();
+                match send_ctrl_v() {
+                    Ok(()) => {
+                        let _ = outcome.try_send(PasteOutcome::Pasted);
+                    }
+                    Err(()) => {
+                        let _ = outcome.try_send(PasteOutcome::SendInputFailed);
+                    }
+                }
             }
         })
         .is_ok();

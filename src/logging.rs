@@ -21,6 +21,9 @@ pub fn path() -> Option<&'static Path> {
     LOG_PATH.get().map(|path| path.as_path())
 }
 
+/// 单个日志文件的大小上限；超过后滚动为 `<文件名>.old`，只保留一代备份。
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
 /// 追加一条日志；日志未初始化或写入失败时静默忽略。
 pub fn write(message: impl AsRef<str>) {
     let Some(path) = LOG_PATH.get() else {
@@ -29,6 +32,7 @@ pub fn write(message: impl AsRef<str>) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    rotate_if_needed(path);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(
             file,
@@ -37,6 +41,30 @@ pub fn write(message: impl AsRef<str>) {
             message.as_ref()
         );
     }
+}
+
+/// 当前时间的格式化 UTC 时间戳；供 app.log 之外的日志文件（如 crash.log）统一格式。
+pub(crate) fn now_timestamp() -> String {
+    format_timestamp(unix_seconds())
+}
+
+fn rotate_if_needed(path: &Path) {
+    rotate(path, MAX_LOG_BYTES);
+}
+
+/// 超过 `max_bytes` 时把日志滚动为 `<文件名>.old`（先删除旧备份）。
+fn rotate(path: &Path, max_bytes: u64) {
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() <= max_bytes {
+        return;
+    }
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".old");
+    let backup = PathBuf::from(backup);
+    let _ = fs::remove_file(&backup);
+    let _ = fs::rename(path, &backup);
 }
 
 fn unix_seconds() -> u64 {
@@ -91,5 +119,27 @@ mod tests {
             format_timestamp(1_735_689_599),
             "2024-12-31 23:59:59 UTC"
         );
+    }
+
+    #[test]
+    fn rotates_oversized_log_and_keeps_one_backup() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("test.log");
+        fs::write(&path, "x".repeat(100)).expect("write");
+        rotate(&path, 50);
+        assert!(!path.exists());
+        let backup = directory.path().join("test.log.old");
+        assert_eq!(fs::read_to_string(&backup).expect("backup").len(), 100);
+
+        // 再次轮转会覆盖旧备份，只保留一代。
+        fs::write(&path, "y".repeat(80)).expect("write");
+        rotate(&path, 50);
+        assert_eq!(fs::read_to_string(&backup).expect("backup").len(), 80);
+
+        // 未超限时不轮转。
+        fs::write(&path, "small").expect("write");
+        rotate(&path, 50);
+        assert!(path.exists());
+        assert_eq!(fs::read_to_string(&backup).expect("backup").len(), 80);
     }
 }

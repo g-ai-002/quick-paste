@@ -5,6 +5,7 @@
 //! 但使用次数和置顶状态按设备各自维护。
 
 use std::{
+    io::Read as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -16,6 +17,8 @@ use crate::{logging, memo};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// 远端响应体的大小上限；防止误配 URL（如指向大文件）时整包读入内存。
+const MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -338,10 +341,22 @@ fn fetch_remote(kind: SourceKind, url: &str, token: &str) -> Result<Vec<memo::Me
         SourceError::Request(message)
     })?;
 
-    let content = response
+    let mut body = response
         .body_mut()
-        .read_to_string()
+        .into_reader()
+        .take((MAX_RESPONSE_BYTES + 1) as u64);
+    let mut buffer = Vec::new();
+    body.read_to_end(&mut buffer)
         .map_err(|error| SourceError::Request(format!("读取响应失败：{error}")))?;
+    if buffer.len() > MAX_RESPONSE_BYTES {
+        return Err(SourceError::Request(format!(
+            "远端文件超过 {} MB，请检查 URL 是否指向正确的 YAML 文件",
+            MAX_RESPONSE_BYTES / (1024 * 1024)
+        )));
+    }
+    let content = String::from_utf8(buffer).map_err(|_| {
+        SourceError::Request("远端内容不是有效的 UTF-8 文本".to_owned())
+    })?;
     let memos = memo::parse(&content).map_err(SourceError::Content)?;
     logging::write(format!(
         "远端数据源读取成功：{} 条（{}）",

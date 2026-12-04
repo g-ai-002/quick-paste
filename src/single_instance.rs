@@ -36,16 +36,10 @@ impl SingleInstance {
             .open(runtime_directory.join("quick-paste.lock"))?;
 
         match lock.try_lock() {
-            Ok(()) => Ok(Some(Self {
-                _lock: lock,
-                activation_path: runtime_directory.join("activate"),
-            })),
+            Ok(()) => Self::locked(runtime_directory, lock).map(Some),
             Err(TryLockError::WouldBlock) => {
                 if wait_for_instance && wait_for_lock(&lock).is_ok() {
-                    return Ok(Some(Self {
-                        _lock: lock,
-                        activation_path: runtime_directory.join("activate"),
-                    }));
+                    return Self::locked(runtime_directory, lock).map(Some);
                 }
                 OpenOptions::new()
                     .write(true)
@@ -56,6 +50,17 @@ impl SingleInstance {
             }
             Err(TryLockError::Error(error)) => Err(error),
         }
+    }
+
+    /// 已取得锁后构造实例；同时清掉上次实例可能残留的唤回标记，
+    /// 避免本次启动的监视线程把旧标记当成本次唤回、启动即弹窗。
+    fn locked(runtime_directory: &Path, lock: File) -> io::Result<Self> {
+        let activation_path = runtime_directory.join("activate");
+        let _ = fs::remove_file(&activation_path);
+        Ok(Self {
+            _lock: lock,
+            activation_path,
+        })
     }
 
     /// 监听其他实例写入的唤回标记。
