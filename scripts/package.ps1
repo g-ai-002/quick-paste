@@ -147,27 +147,23 @@ try {
 
         if ($createPortable) {
             New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
-            $productName = [string]$config['product-name']
-            if ([string]::IsNullOrWhiteSpace($productName)) {
-                $productName = '备忘快贴'
-            }
             $stageDirectory = Join-Path $outputDirectory ".portable-$([guid]::NewGuid().ToString('N'))"
-            $portableRoot = Join-Path $stageDirectory $productName
             $archivePath = Join-Path $outputDirectory "${packageName}_$($package.version)_${architecture}-portable.zip"
             try {
-                New-Item -ItemType Directory -Path $portableRoot | Out-Null
-                Copy-Item -LiteralPath $binaryPath -Destination $portableRoot
-                Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $portableRoot
-                Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $portableRoot
+                New-Item -ItemType Directory -Path $stageDirectory | Out-Null
+                Copy-Item -LiteralPath $binaryPath -Destination $stageDirectory
+                Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $stageDirectory
+                Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $stageDirectory
                 $assetsDirectory = Join-Path $projectRoot 'assets'
                 if (Test-Path -LiteralPath $assetsDirectory -PathType Container) {
-                    Copy-Item -LiteralPath $assetsDirectory -Destination $portableRoot -Recurse
+                    Copy-Item -LiteralPath $assetsDirectory -Destination $stageDirectory -Recurse
                 }
                 # Compress-Archive 传绝对路径时会把盘符后的整条目录链写进 ZIP；
-                # 切到暂存目录用相对路径压缩，保证 ZIP 顶层只有 备忘快贴/。
+                # 切到暂存目录用相对路径压缩，保证 ZIP 顶层直接是 exe、README、
+                # LICENSE 与 assets/，不再套一层 备忘快贴/ 目录。
                 Push-Location -LiteralPath $stageDirectory
                 try {
-                    Compress-Archive -LiteralPath $productName -DestinationPath $archivePath -CompressionLevel Optimal -Force
+                    Compress-Archive -Path $binaryName, 'README.md', 'LICENSE', 'assets' -DestinationPath $archivePath -CompressionLevel Optimal -Force
                 } finally {
                     Pop-Location
                 }

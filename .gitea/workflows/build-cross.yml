@@ -167,16 +167,16 @@ jobs:
           cargo packager --release --target "$RUST_TARGET" --formats nsis --out-dir "$packages_dir"
 
           echo '📦 打包 portable ZIP...'
-          product_name='备忘快贴'
           stage_root="$packages_dir/.portable-stage"
-          mkdir -p "$stage_root/$product_name"
-          cp "target/$RUST_TARGET/release/quick-paste.exe" "$stage_root/$product_name/"
-          cp README.md LICENSE "$stage_root/$product_name/"
-          cp -a assets "$stage_root/$product_name/"
-          # 7z 会把命令行里给的目录前缀原样写进 ZIP；切到暂存目录用相对路径压，
-          # 保证 ZIP 顶层只有 备忘快贴/，解压后不会先铺出 target/... 目录链。
+          mkdir -p "$stage_root"
+          cp "target/$RUST_TARGET/release/quick-paste.exe" "$stage_root/"
+          cp README.md LICENSE "$stage_root/"
+          cp -a assets "$stage_root/"
+          # 7z 会把命令行里给的路径原样写进 ZIP；切到暂存目录用相对路径压，
+          # 保证 ZIP 顶层直接是 exe、README、LICENSE 与 assets/，解压后不会
+          # 先铺出 target/... 目录链，也不再套一层 备忘快贴/ 目录。
           archive="$PWD/$packages_dir/quick-paste_${version}_x64-portable.zip"
-          ( cd "$stage_root" && 7z a -tzip "$archive" "$product_name" )
+          ( cd "$stage_root" && 7z a -tzip "$archive" quick-paste.exe README.md LICENSE assets )
           rm -rf "$stage_root"
           echo "✅ 打包完成：$packages_dir"
 
