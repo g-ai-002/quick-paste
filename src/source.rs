@@ -5,7 +5,6 @@
 //! 但使用次数和置顶状态按设备各自维护。
 
 use std::{
-    io::Read as _,
     path::{Path, PathBuf},
     sync::OnceLock,
     time::Duration,
@@ -354,22 +353,24 @@ fn fetch_remote(kind: SourceKind, url: &str, token: &str) -> Result<Vec<memo::Me
         SourceError::Request(message)
     })?;
 
-    let mut body = response
+    // body_mut 返回借用包装（BodyMut），Body 的按值方法（into_reader 等）
+    // 无法从中移出；带 limit 的读取要走 with_config 入口。
+    let content = response
         .body_mut()
-        .into_reader()
-        .take((MAX_RESPONSE_BYTES + 1) as u64);
-    let mut buffer = Vec::new();
-    body.read_to_end(&mut buffer)
-        .map_err(|error| SourceError::Request(format!("读取响应失败：{error}")))?;
-    if buffer.len() > MAX_RESPONSE_BYTES {
-        return Err(SourceError::Request(format!(
-            "远端文件超过 {} MB，请检查 URL 是否指向正确的 YAML 文件",
-            MAX_RESPONSE_BYTES / (1024 * 1024)
-        )));
-    }
-    let content = String::from_utf8(buffer).map_err(|_| {
-        SourceError::Request("远端内容不是有效的 UTF-8 文本".to_owned())
-    })?;
+        .with_config()
+        .limit((MAX_RESPONSE_BYTES + 1) as u64)
+        .read_to_string()
+        .map_err(|error| {
+            let message = if error.to_string().contains("too large") {
+                format!(
+                    "远端文件超过 {} MB，请检查 URL 是否指向正确的 YAML 文件",
+                    MAX_RESPONSE_BYTES / (1024 * 1024)
+                )
+            } else {
+                format!("读取响应失败：{error}")
+            };
+            SourceError::Request(message)
+        })?;
     let memos = memo::parse(&content).map_err(SourceError::Content)?;
     logging::write(format!(
         "远端数据源读取成功：{} 条（{}）",
