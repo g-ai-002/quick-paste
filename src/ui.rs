@@ -53,6 +53,7 @@ pub struct MemoApp {
     data_source: source::DataSourceConfig,
     data_path: PathBuf,
     memos: Vec<memo::Memo>,
+    search_index: memo::SearchIndex,
     tags: Vec<String>,
     active_tag: Option<String>,
     settings: settings::Settings,
@@ -164,7 +165,8 @@ impl MemoApp {
         let line_units =
             Self::line_units_for_window(app_settings.window_width, &app_settings);
         let tags = memo::sorted_tags(&memos);
-        let filtered = Rc::new(memo::matching_indices(&memos, ""));
+        let search_index = memo::SearchIndex::build(&memos);
+        let filtered = Rc::new(search_index.matching_indices(""));
         let row_sizes = Rc::new(Self::compute_row_sizes(
             &memos,
             filtered.as_slice(),
@@ -214,6 +216,7 @@ impl MemoApp {
             data_source,
             data_path,
             memos,
+            search_index,
             tags,
             active_tag: None,
             settings: app_settings,
@@ -1046,6 +1049,7 @@ impl MemoApp {
                 }
 
                 self.memos = memos;
+                self.search_index = memo::SearchIndex::build(&self.memos);
                 self.tags = memo::sorted_tags(&self.memos);
                 let active_tag = self.active_tag.take().and_then(|active| {
                     self.tags
@@ -1161,6 +1165,7 @@ impl MemoApp {
         match memo::save(&self.data_path, &next) {
             Ok(()) => {
                 self.memos = next;
+                self.search_index = memo::SearchIndex::build(&self.memos);
                 self.notice = None;
                 self.refresh_filter();
                 if pinned {
@@ -1273,6 +1278,7 @@ impl MemoApp {
         })?;
 
         self.memos = next;
+        self.search_index = memo::SearchIndex::build(&self.memos);
         self.refresh_filter();
         Ok(())
     }
@@ -1295,8 +1301,7 @@ impl MemoApp {
     fn refresh_filter(&mut self) {
         self.smooth_scroll.reset();
         self.hovered = None;
-        let filtered = memo::matching_indices_with_tag(
-            &self.memos,
+        let filtered = self.search_index.matching_indices_with_tag(
             &self.filter,
             self.active_tag.as_deref(),
         );

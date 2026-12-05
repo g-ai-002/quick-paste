@@ -363,6 +363,65 @@ pub fn data_directory() -> PathBuf {
         .join("QuickPaste")
 }
 
+/// 预计算的搜索索引：每条记录的文本、备注、标签拼接后统一小写。
+///
+/// 备忘录列表变化时重建一次，避免每次按键都对全部记录重复转小写。
+/// 匹配语义与 `matching_indices_with_tag` 完全一致。
+pub struct SearchIndex {
+    haystacks: Vec<String>,
+    tags_lower: Vec<Vec<String>>,
+}
+
+impl SearchIndex {
+    pub fn build(memos: &[Memo]) -> Self {
+        let mut haystacks = Vec::with_capacity(memos.len());
+        let mut tags_lower = Vec::with_capacity(memos.len());
+        for memo in memos {
+            // 用换行分隔三段内容；搜索输入是单行文本，不会跨段误匹配。
+            let mut haystack = String::with_capacity(
+                memo.text.len() + memo.description.len()
+                    + memo.tags.iter().map(|tag| tag.len() + 1).sum::<usize>(),
+            );
+            haystack.push_str(&memo.text);
+            haystack.push('\n');
+            haystack.push_str(&memo.description);
+            for tag in &memo.tags {
+                haystack.push('\n');
+                haystack.push_str(tag);
+            }
+            haystacks.push(haystack.to_lowercase());
+            tags_lower.push(memo.tags.iter().map(|tag| tag.to_lowercase()).collect());
+        }
+        Self {
+            haystacks,
+            tags_lower,
+        }
+    }
+
+    pub fn matching_indices(&self, query: &str) -> Vec<usize> {
+        self.matching_indices_with_tag(query, None)
+    }
+
+    pub fn matching_indices_with_tag(&self, query: &str, tag: Option<&str>) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        let tag = tag.map(str::to_lowercase);
+        self.haystacks
+            .iter()
+            .zip(&self.tags_lower)
+            .enumerate()
+            .filter_map(|(index, (haystack, tags))| {
+                let matches_tag = tag
+                    .as_ref()
+                    .is_none_or(|tag| tags.iter().any(|item| item == tag));
+                if !matches_tag {
+                    return None;
+                }
+                (query.is_empty() || haystack.contains(&query)).then_some(index)
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,6 +660,30 @@ memos:
         let crlf_path = directory.path().join("crlf.yaml");
         fs::write(&crlf_path, before.replace('\n', "\r\n")).expect("write");
         assert!(!save_if_changed(&crlf_path, &memos).expect("save_if_changed"));
+    }
+
+    #[test]
+    fn search_index_matches_free_functions() {
+        let memos = vec![
+            memo("Hello World", 0, false, &["工作"]),
+            described_memo("你好，世界", "问候语", 0, false, &[]),
+            memo("hello again", 0, false, &["AI"]),
+        ];
+        let index = SearchIndex::build(&memos);
+        for query in ["", "hello", "HELLO", "世界", "问候", "ai", "工作", "xyz"] {
+            assert_eq!(
+                index.matching_indices(query),
+                matching_indices(&memos, query),
+                "query: {query}"
+            );
+            for tag in [None, Some("工作"), Some("AI"), Some("ai")] {
+                assert_eq!(
+                    index.matching_indices_with_tag(query, tag),
+                    matching_indices_with_tag(&memos, query, tag),
+                    "query: {query}, tag: {tag:?}"
+                );
+            }
+        }
     }
 
     #[test]
