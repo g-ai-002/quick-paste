@@ -402,50 +402,60 @@ fn normalized_remote_url(kind: SourceKind, url: &str) -> String {
     normalized.unwrap_or_else(|| url.trim().to_owned())
 }
 
+/// 解析 `owner/repo/{blob|raw}/{reference}/path` 形式的文件页面地址；
+/// GitHub 与 Gitee 的文件页面归一化共用这一步。
+struct FilePage<'a> {
+    owner: &'a str,
+    repo: &'a str,
+    reference: &'a str,
+    path: String,
+}
+
+impl<'a> FilePage<'a> {
+    fn parse(url: &'a str, host_ok: impl Fn(&str) -> bool) -> Option<Self> {
+        let parts = UrlParts::parse(url)?;
+        if !host_ok(parts.host) {
+            return None;
+        }
+        let segments: Vec<&str> = parts.path.trim_start_matches('/').split('/').collect();
+        let [owner, repo, mode, rest @ ..] = segments.as_slice() else {
+            return None;
+        };
+        if !(mode.eq_ignore_ascii_case("blob") || mode.eq_ignore_ascii_case("raw")) {
+            return None;
+        }
+        let (reference, path) = rest.split_first()?;
+        if owner.is_empty() || repo.is_empty() || reference.is_empty() || path.is_empty() {
+            return None;
+        }
+        // 切片解构绑定的是 `&&str`，字段初始化不做自动解引用，需显式取一层。
+        Some(Self {
+            owner: *owner,
+            repo: *repo,
+            reference: *reference,
+            path: path.join("/"),
+        })
+    }
+}
+
 fn normalize_github_url(url: &str) -> Option<String> {
-    let parts = UrlParts::parse(url)?;
-    if !(parts.host.eq_ignore_ascii_case("github.com")
-        || parts.host.eq_ignore_ascii_case("www.github.com"))
-    {
-        return None;
-    }
-    let segments: Vec<&str> = parts.path.trim_start_matches('/').split('/').collect();
-    let [owner, repo, mode, rest @ ..] = segments.as_slice() else {
-        return None;
-    };
-    if !(mode.eq_ignore_ascii_case("blob") || mode.eq_ignore_ascii_case("raw")) {
-        return None;
-    }
-    let (branch, path) = rest.split_first()?;
-    if owner.is_empty() || repo.is_empty() || branch.is_empty() || path.is_empty() {
-        return None;
-    }
+    let page = FilePage::parse(url, |host| {
+        host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
+    })?;
     Some(format!(
-        "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{}",
-        path.join("/")
+        "https://raw.githubusercontent.com/{}/{}/{}/{}",
+        page.owner, page.repo, page.reference, page.path
     ))
 }
 
 fn normalize_gitee_url(url: &str) -> Option<String> {
-    let parts = UrlParts::parse(url)?;
-    if !is_gitee_host(parts.host) {
-        return None;
-    }
-    let segments: Vec<&str> = parts.path.trim_start_matches('/').split('/').collect();
-    let [owner, repo, mode, rest @ ..] = segments.as_slice() else {
-        return None;
-    };
-    if !(mode.eq_ignore_ascii_case("blob") || mode.eq_ignore_ascii_case("raw")) {
-        return None;
-    }
-    let (branch, path) = rest.split_first()?;
-    if owner.is_empty() || repo.is_empty() || branch.is_empty() || path.is_empty() {
-        return None;
-    }
+    let page = FilePage::parse(url, is_gitee_host)?;
     Some(format!(
-        "https://gitee.com/api/v5/repos/{owner}/{repo}/raw/{}?ref={}",
-        path.join("/"),
-        percent_encode(branch)
+        "https://gitee.com/api/v5/repos/{}/{}/raw/{}?ref={}",
+        page.owner,
+        page.repo,
+        page.path,
+        percent_encode(page.reference)
     ))
 }
 
