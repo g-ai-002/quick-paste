@@ -180,7 +180,7 @@ pub fn sort_for_display_with_order(memos: &mut [Memo]) -> Vec<usize> {
         (!memos[index].is_pinned, std::cmp::Reverse(memos[index].usage_count))
     });
     let sorted: Vec<Memo> = order.iter().map(|&index| memos[index].clone()).collect();
-    memos.clone_from(&sorted);
+    memos.clone_from_slice(&sorted);
     order
 }
 
