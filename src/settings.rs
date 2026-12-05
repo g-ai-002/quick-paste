@@ -4,6 +4,7 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock, mpsc},
 };
 
 use atomic_write_file::AtomicWriteFile;
@@ -210,8 +211,14 @@ pub fn commit(cx: &mut App, settings: Settings) -> Result<(), String> {
     else {
         return Err("设置存储尚未初始化".to_owned());
     };
+    // 序列化留在调用线程（几乎没有失败可能），文件写入与 fsync 交给后台
+    // 线程按提交顺序串行执行，UI 线程不再等待磁盘。
+    let content = render_content(&settings)?;
     let version = version(cx).wrapping_add(1);
-    save(&path, &settings)?;
+    enqueue_save(SaveJob {
+        path: path.clone(),
+        content,
+    });
     cx.set_global(SettingsStore {
         path,
         settings,
@@ -250,14 +257,24 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 }
 
 pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
+    let content = render_content(settings)?;
+    write_content(path, &content)
+}
+
+/// 序列化为带说明头的 YAML 文本；IO 之前可能失败的步骤。
+fn render_content(settings: &Settings) -> Result<String, String> {
+    let yaml = serde_yaml::to_string(settings)
+        .map_err(|error| format!("无法序列化设置：{error}"))?;
+    Ok(format!("{HEADER}{yaml}"))
+}
+
+/// 以原子方式写入设置文件，包含 fsync。
+fn write_content(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!("无法创建设置目录 {}：{error}", parent.display())
         })?;
     }
-    let yaml = serde_yaml::to_string(settings)
-        .map_err(|error| format!("无法序列化设置：{error}"))?;
-    let content = format!("{HEADER}{yaml}");
     let mut file = AtomicWriteFile::open(path)
         .map_err(|error| format!("无法写入设置文件 {}：{error}", path.display()))?;
     file.write_all(content.as_bytes())
@@ -268,6 +285,46 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     file.commit()
         .map_err(|error| format!("无法保存设置文件 {}：{error}", path.display()))?;
     Ok(())
+}
+
+struct SaveJob {
+    path: PathBuf,
+    content: String,
+}
+
+/// 后台保存队列；线程按提交顺序串行落盘，写失败只记日志。
+static SAVE_SENDER: OnceLock<Mutex<mpsc::Sender<SaveJob>>> = OnceLock::new();
+
+fn enqueue_save(job: SaveJob) {
+    let sender = SAVE_SENDER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<SaveJob>();
+        let _ = std::thread::Builder::new()
+            .name("quick-paste-settings-save".to_owned())
+            .spawn(move || {
+                while let Ok(job) = receiver.recv() {
+                    if let Err(error) = write_content(&job.path, &job.content) {
+                        crate::logging::write(format!("后台保存设置失败：{error}"));
+                    }
+                }
+            });
+        Mutex::new(sender)
+    });
+    if let Ok(sender) = sender.lock() {
+        let _ = sender.send(job);
+    }
+}
+
+/// 同步落盘当前设置；退出前调用，避免后台队列里的保存随进程退出丢失。
+/// 与队列中相同内容的任务重复写一次无害（结果一致）。
+pub fn flush(cx: &App) {
+    let Some(store) = cx.try_global::<SettingsStore>() else {
+        return;
+    };
+    let path = store.path.clone();
+    let settings = store.settings.clone();
+    if let Err(error) = save(&path, &settings) {
+        crate::logging::write(format!("退出前保存设置失败：{error}"));
+    }
 }
 
 pub fn apply_theme(theme: &str, window: Option<&mut Window>, cx: &mut App) {

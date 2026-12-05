@@ -726,6 +726,8 @@ impl MemoApp {
         self.commit_window_size(cx);
         // 防抖中的使用次数/置顶状态在退出前立刻落盘。
         self.flush_state_save(cx);
+        // 后台队列里的设置保存（窗口尺寸等）在退出前同步写一次。
+        settings::flush(cx);
         cx.quit();
     }
 

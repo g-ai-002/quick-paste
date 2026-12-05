@@ -274,7 +274,10 @@ fn spawn_tray_task(
                     });
                 }
                 tray::TrayCommand::Quit => {
-                    let _ = cx.update(|cx| cx.quit());
+                    let _ = cx.update(|cx| {
+                        settings::flush(cx);
+                        cx.quit();
+                    });
                     break;
                 }
             }

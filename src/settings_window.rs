@@ -575,6 +575,8 @@ impl SettingsWindow {
                 if self.settings.run_as_admin {
                     match elevation::relaunch_elevated() {
                         Ok(()) => {
+                            // 退出前确保提权标记已写进设置文件，新实例才能读到。
+                            settings::flush(cx);
                             cx.quit();
                         }
                         Err(error) => {
