@@ -34,10 +34,25 @@ mod windows_impl {
     const TASK_NAME: &str = "QuickPaste";
 
     pub(crate) fn set_enabled(enabled: bool, run_as_administrator: bool) -> io::Result<()> {
-        let current_user = RegKey::predef(HKEY_CURRENT_USER);
-        let (run_key, _) = current_user.create_subkey(RUN_KEY_PATH)?;
         sync_task(TASK_NAME, enabled, run_as_administrator)
             .map_err(|error| io::Error::other(format!("同步登录任务失败：{error}")))?;
+        cleanup_legacy_run_value()
+    }
+
+    /// 旧版通过注册表 Run 键值开机自启；仅在检测到残留值时清理，
+    /// 避免每次启动都创建注册表键。任务注册成功后再清理，防止旧值被删、
+    /// 新任务又注册失败时两头落空。
+    fn cleanup_legacy_run_value() -> io::Result<()> {
+        let current_user = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok(run_key) = current_user.open_subkey(RUN_KEY_PATH) else {
+            return Ok(());
+        };
+        // 旧值是字符串；用类型标注让推断适配 winreg 的泛型签名。
+        let legacy: io::Result<String> = run_key.get_value(VALUE_NAME);
+        if legacy.is_err() {
+            return Ok(());
+        }
+        let (run_key, _) = current_user.create_subkey(RUN_KEY_PATH)?;
         match run_key.delete_value(VALUE_NAME) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -75,13 +90,17 @@ mod windows_impl {
         let folder = unsafe { service.GetFolder(&BSTR::from("\\")) }?;
         let name = BSTR::from(task_name);
         if !enabled {
-            // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)：SEVERITY_ERROR(1)
-            // | FACILITY_WIN32(7) | 错误码。
-            let not_found = HRESULT::from_components(1, 7, ERROR_FILE_NOT_FOUND.0);
-            return match unsafe { folder.DeleteTask(&name, 0) } {
-                Err(error) if error.code() == not_found => Ok(()),
-                result => result,
-            };
+            // 任务不存在时无需删除（GetTask 报错即视为不存在）。
+            if unsafe { folder.GetTask(&name) }.is_ok() {
+                // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)：SEVERITY_ERROR(1)
+                // | FACILITY_WIN32(7) | 错误码。
+                let not_found = HRESULT::from_components(1, 7, ERROR_FILE_NOT_FOUND.0);
+                return match unsafe { folder.DeleteTask(&name, 0) } {
+                    Err(error) if error.code() == not_found => Ok(()),
+                    result => result,
+                };
+            }
+            return Ok(());
         }
         let user = unsafe { service.ConnectedUser() }?;
         let domain = unsafe { service.ConnectedDomain() }?;
@@ -95,6 +114,16 @@ mod windows_impl {
             format!(r"{domain}\{user}")
         };
         let executable = env::current_exe()?;
+        // 已注册任务与期望配置一致时跳过重注册；exe 路径、权限级别或
+        // 自启参数变化时才写入，避免每次启动都重写计划任务。
+        if let Ok(task) = unsafe { folder.GetTask(&name) } {
+            if let Ok(existing) = unsafe { task.Xml() } {
+                let existing = String::from_utf16_lossy(&existing);
+                if task_xml_matches(&existing, &user, &executable, run_as_administrator) {
+                    return Ok(());
+                }
+            }
+        }
         let xml = task_xml(&user, &executable, run_as_administrator);
         unsafe {
             folder.RegisterTask(
@@ -149,6 +178,30 @@ mod windows_impl {
             .replace('>', "&gt;")
     }
 
+    /// 比较已注册任务的 XML 与期望配置。Task Scheduler 注册后会用自己的
+    /// 格式重排 XML，因此按关键字段子串匹配；误判不匹配只会多注册一次，
+    /// 不会错过对 exe 路径变化、权限级别变化的修复。
+    fn task_xml_matches(
+        existing: &str,
+        user: &str,
+        executable: &Path,
+        run_as_administrator: bool,
+    ) -> bool {
+        let run_level = if run_as_administrator {
+            "HighestAvailable"
+        } else {
+            "LeastPrivilege"
+        };
+        let user = escape_xml(user);
+        let executable = escape_xml(&executable.to_string_lossy());
+        existing.contains(&format!("<UserId>{user}</UserId>"))
+            && existing.contains(&format!("<Command>{executable}</Command>"))
+            && existing.contains(&format!("<Arguments>{AUTOSTART_ARGUMENT}</Arguments>"))
+            && existing.contains(&format!("<RunLevel>{run_level}</RunLevel>"))
+            && existing.contains("<LogonType>InteractiveToken</LogonType>")
+            && existing.contains("<LogonTrigger>")
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -174,6 +227,24 @@ mod windows_impl {
                 assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
                 assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
             }
+        }
+
+        #[test]
+        fn task_xml_matches_detects_config_drift() {
+            let user = r"电脑\用户&测试";
+            let executable = Path::new(r"C:\剪贴板 & 工具\QuickPaste.exe");
+            let xml = task_xml(user, executable, false);
+
+            assert!(task_xml_matches(&xml, user, executable, false));
+            // exe 路径变化时不匹配，触发重新注册。
+            assert!(!task_xml_matches(
+                &xml,
+                user,
+                Path::new(r"C:\Other\QuickPaste.exe"),
+                false
+            ));
+            // 权限级别变化时不匹配。
+            assert!(!task_xml_matches(&xml, user, executable, true));
         }
     }
 }
