@@ -305,6 +305,9 @@ fn append_log(path: &Path, message: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    // crash.log 等独立日志与 app.log 同样按 1MB 滚动，
+    // 防止 panic 反复出现时无限增长；写句柄每次打开前已关闭，可安全改名。
+    logging::rotate(path, logging::MAX_LOG_BYTES);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "[{}] {message}", logging::now_timestamp());
     }

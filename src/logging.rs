@@ -27,7 +27,7 @@ pub fn path() -> Option<&'static Path> {
 }
 
 /// 单个日志文件的大小上限；超过后滚动为 `<文件名>.old`，只保留一代备份。
-const MAX_LOG_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 /// 追加一条日志；日志未初始化或写入失败时静默忽略。
 pub fn write(message: impl AsRef<str>) {
@@ -89,8 +89,8 @@ fn open_if_needed(slot: &mut Option<(File, u64)>, path: &Path) -> bool {
 }
 
 /// 超过 `max_bytes` 时把日志滚动为 `<文件名>.old`（先删除旧备份）。
-/// 调用方负责先关闭文件句柄。
-fn rotate(path: &Path, max_bytes: u64) {
+/// 调用方负责先关闭文件句柄；app.log 之外的日志（如 crash.log）也用它轮转。
+pub(crate) fn rotate(path: &Path, max_bytes: u64) {
     let Ok(metadata) = fs::metadata(path) else {
         return;
     };
