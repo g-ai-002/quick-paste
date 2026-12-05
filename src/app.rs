@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    autostart, brand, elevation, hotkey, logging, memo, memory_trim, paste, preview, settings,
+    autostart, brand, elevation, hotkey, logging, memo, memory_trim, paste, settings,
     settings_window,
     single_instance::{self, SingleInstance},
     source, tray, themes,
@@ -156,7 +156,6 @@ pub fn run() {
 
     let memos_path = paths.memos.clone();
     let settings_path = paths.settings.clone();
-    let crash_log_path = paths.crash_log.clone();
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -197,11 +196,7 @@ pub fn run() {
                 paste::show_main_window();
             }
 
-            if let Err(error) = preview::install(cx) {
-                let message = format!("创建预览窗口失败：{error}");
-                append_log(&crash_log_path, &message);
-                logging::write(&message);
-            }
+            // 预览窗口不再启动即建，首次悬停预览时才懒创建（见 preview::prepare）。
             memory_trim::schedule_startup_cleanup();
             spawn_hotkey_task(cx, view.clone(), hotkey_receiver);
             spawn_tray_task(

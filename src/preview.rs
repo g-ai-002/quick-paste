@@ -4,13 +4,14 @@
 //! `WindowKind::PopUp`：置顶、不进入任务栏、创建与显示都不抢焦点。
 
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div,
+    point, px, size,
     component::{ActiveTheme as _, h_flex, v_flex},
 };
 
-use crate::paste;
+use crate::{logging, paste};
 
 const PREVIEW_WIDTH: f32 = 520.0;
 const PREVIEW_HEIGHT: f32 = 420.0;
@@ -87,14 +88,27 @@ impl Render for PreviewWindow {
     }
 }
 
-struct PreviewWindowService {
+struct PreviewWindowInner {
+    window: AnyWindowHandle,
     view: Entity<PreviewWindow>,
     hwnd: isize,
 }
 
+/// `None` 表示预览窗口尚未创建：启动不再无条件建窗，首次悬停预览时才
+/// 懒创建；关闭悬停预览后销毁，避免常驻第二个 GPUI 窗口的渲染开销。
+struct PreviewWindowService(Option<PreviewWindowInner>);
+
 impl Global for PreviewWindowService {}
 
-pub fn install(cx: &mut App) -> Result<(), String> {
+/// 取得（必要时创建）预览窗口，返回内容视图与原生句柄。
+fn ensure_window(cx: &mut App) -> Result<(Entity<PreviewWindow>, isize), String> {
+    if let Some(inner) = cx
+        .try_global::<PreviewWindowService>()
+        .and_then(|service| service.0.as_ref())
+    {
+        return Ok((inner.view.clone(), inner.hwnd));
+    }
+
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.0), px(0.0)),
@@ -113,14 +127,18 @@ pub fn install(cx: &mut App) -> Result<(), String> {
     };
 
     let mut hwnd = 0;
-    let (_, view) = gpui_kit::open_window(options, cx, |window, cx| {
+    let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
         hwnd = paste::window_hwnd(window).unwrap_or(0);
         cx.new(|_| PreviewWindow { content: None })
     })
     .map_err(|error| format!("无法创建预览窗口：{error}"))?;
 
-    cx.set_global(PreviewWindowService { view, hwnd });
-    Ok(())
+    cx.set_global(PreviewWindowService(Some(PreviewWindowInner {
+        window,
+        view: view.clone(),
+        hwnd,
+    })));
+    Ok((view, hwnd))
 }
 
 /// 更新预览内容但不移动/显示窗口。返回预览窗口的原生句柄。
@@ -128,15 +146,33 @@ pub fn install(cx: &mut App) -> Result<(), String> {
 /// 这个函数在 GPUI 更新期间调用；窗口的移动和显示必须等更新返回后再做，
 /// 否则 Windows 会在 `SetWindowPos` 里同步回调并重入 GPUI。
 pub fn prepare(content: PreviewContent, cx: &mut App) -> Option<isize> {
-    let (view, hwnd) = {
-        let service = cx.try_global::<PreviewWindowService>()?;
-        (service.view.clone(), service.hwnd)
+    let (view, hwnd) = match ensure_window(cx) {
+        Ok(result) => result,
+        Err(error) => {
+            logging::write(format!("创建预览窗口失败：{error}"));
+            return None;
+        }
     };
     view.update(cx, |view, cx| {
         view.content = Some(content);
         cx.notify();
     });
     Some(hwnd)
+}
+
+/// 关闭悬停预览时销毁预览窗口；开启时不做任何事，窗口按需懒创建。
+pub fn set_enabled(cx: &mut App, enabled: bool) {
+    if enabled {
+        return;
+    }
+    let mut inner = None;
+    cx.update_global::<PreviewWindowService, _>(|service, _| {
+        inner = service.0.take();
+    });
+    let Some(inner) = inner else {
+        return;
+    };
+    let _ = inner.window.update(cx, |_, window, _| window.remove_window());
 }
 
 pub fn show_window(hwnd: isize, x: i32, y: i32, width: i32, height: i32) {
@@ -146,7 +182,8 @@ pub fn show_window(hwnd: isize, x: i32, y: i32, width: i32, height: i32) {
 pub fn hide(cx: &mut App) {
     let Some((view, hwnd)) = cx
         .try_global::<PreviewWindowService>()
-        .map(|service| (service.view.clone(), service.hwnd))
+        .and_then(|service| service.0.as_ref())
+        .map(|inner| (inner.view.clone(), inner.hwnd))
     else {
         return;
     };

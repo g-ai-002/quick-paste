@@ -25,7 +25,7 @@ use gpui_kit::{
 use crate::{
     autostart, brand, elevation,
     hotkey::{self, HotkeyChoice},
-    logging, memo, tray,
+    logging, memo, preview, tray,
     settings::{self, ClickAction, PasteAction, Settings},
     source::{ContentSource, DataSourceConfig, SourceKind},
 };
@@ -612,6 +612,8 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 关闭时销毁已创建的预览窗口；再次开启由悬停路径懒创建。
+        preview::set_enabled(cx, value);
         self.update_settings(window, cx, |settings| {
             settings.hover_preview = value;
         });
