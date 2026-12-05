@@ -1,20 +1,25 @@
 //! 运行日志：启动路径、配置与备忘录加载结果。
 //!
-//! 日志追加写入数据目录下的 `app.log`；时间使用 UTC，避免依赖本地时区库。
+//! 日志追加写入数据目录下的 `app.log`；时间使用 UTC，由 chrono 格式化。
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use chrono::{DateTime, Utc};
+
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+/// 持久化的文件句柄与已写入字节数；`None` 表示尚未打开（含轮转后待重开）。
+static LOG_FILE: OnceLock<Mutex<Option<(File, u64)>>> = OnceLock::new();
 
 /// 设置日志文件路径；只生效一次。
 pub fn init(path: PathBuf) {
     let _ = LOG_PATH.set(path);
+    let _ = LOG_FILE.set(Mutex::new(None));
 }
 
 pub fn path() -> Option<&'static Path> {
@@ -29,17 +34,35 @@ pub fn write(message: impl AsRef<str>) {
     let Some(path) = LOG_PATH.get() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let Some(log) = LOG_FILE.get() else {
+        return;
+    };
+    let Ok(mut slot) = log.lock() else {
+        return;
+    };
+    let line = format!(
+        "[{}] {}\n",
+        format_timestamp(unix_seconds()),
+        message.as_ref()
+    );
+
+    if !open_if_needed(&mut slot, path) {
+        return;
     }
-    rotate_if_needed(path);
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
-            "[{}] {}",
-            format_timestamp(unix_seconds()),
-            message.as_ref()
-        );
+    if let Some((_, written)) = slot.as_ref()
+        && *written >= MAX_LOG_BYTES
+    {
+        // Windows 不允许对已打开文件改名，轮转前必须先落回 None 关闭句柄。
+        rotate(path, MAX_LOG_BYTES);
+        *slot = None;
+        if !open_if_needed(&mut slot, path) {
+            return;
+        }
+    }
+    if let Some((file, written)) = slot.as_mut()
+        && file.write_all(line.as_bytes()).is_ok()
+    {
+        *written += line.len() as u64;
     }
 }
 
@@ -48,11 +71,25 @@ pub(crate) fn now_timestamp() -> String {
     format_timestamp(unix_seconds())
 }
 
-fn rotate_if_needed(path: &Path) {
-    rotate(path, MAX_LOG_BYTES);
+fn open_if_needed(slot: &mut Option<(File, u64)>, path: &Path) -> bool {
+    if slot.is_some() {
+        return true;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match OpenOptions::new().create(true).append(true).open(path) {
+        Ok(file) => {
+            let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+            *slot = Some((file, len));
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// 超过 `max_bytes` 时把日志滚动为 `<文件名>.old`（先删除旧备份）。
+/// 调用方负责先关闭文件句柄。
 fn rotate(path: &Path, max_bytes: u64) {
     let Ok(metadata) = fs::metadata(path) else {
         return;
@@ -75,36 +112,10 @@ fn unix_seconds() -> u64 {
 }
 
 fn format_timestamp(seconds: u64) -> String {
-    let days = (seconds / 86_400) as i64;
-    let remainder = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    let hour = remainder / 3_600;
-    let minute = remainder % 3_600 / 60;
-    let second = remainder % 60;
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let shifted = days + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    };
-    let year = if month <= 2 { year + 1 } else { year };
-    (year, month as u32, day as u32)
+    DateTime::from_timestamp(seconds as i64, 0)
+        .unwrap_or(DateTime::UNIX_EPOCH)
+        .format("%Y-%m-%d %H:%M:%S UTC")
+        .to_string()
 }
 
 #[cfg(test)]
