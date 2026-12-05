@@ -58,8 +58,12 @@ pub struct MemoApp {
     data_source: source::DataSourceConfig,
     data_path: PathBuf,
     memos: Vec<memo::Memo>,
+    /// 与 `memos` 同序的行展示缓存；渲染路径只做 `SharedString` 廉价克隆。
+    row_displays: Vec<RowDisplay>,
     search_index: memo::SearchIndex,
     tags: Vec<String>,
+    /// 与 `tags` 同序的侧栏文案缓存（显示标签、元素 id），避免每帧 format!。
+    sidebar_entries: Rc<Vec<(SharedString, SharedString)>>,
     active_tag: Option<String>,
     settings: settings::Settings,
     filtered: Rc<Vec<usize>>,
@@ -86,7 +90,28 @@ pub struct MemoApp {
     state_save_scheduled: bool,
     settings_version: u64,
     scroll_height: f32,
+    /// 底部状态文案与其依赖项快照；依赖不变时不再每帧 format!。
+    footer_hint: SharedString,
+    footer_hint_key: FooterHintKey,
     _subscriptions: Vec<Subscription>,
+}
+
+/// 与 `memos` 同序的行展示内容；只在备忘录列表变化时重建一次。
+#[derive(Clone)]
+struct RowDisplay {
+    text: SharedString,
+    /// 备注与标签合并后的底部行文本；两者都没有时为 `None`。
+    footer: Option<SharedString>,
+}
+
+/// 底部状态文案的全部依赖项；比较相等即可复用上一次的文案。
+#[derive(Default, PartialEq)]
+struct FooterHintKey {
+    source: &'static str,
+    click: &'static str,
+    hotkey_label: Option<SharedString>,
+    hotkey_error: Option<SharedString>,
+    loading: bool,
 }
 
 impl MemoApp {
@@ -175,6 +200,8 @@ impl MemoApp {
         let line_units =
             Self::line_units_for_window(app_settings.window_width, &app_settings);
         let tags = memo::sorted_tags(&memos);
+        let row_displays = Self::build_row_displays(&memos);
+        let sidebar_entries = Self::build_sidebar_entries(&tags);
         let search_index = memo::SearchIndex::build(&memos);
         let filtered = Rc::new(search_index.matching_indices(""));
         let row_sizes = Rc::new(Self::compute_row_sizes(
@@ -228,8 +255,10 @@ impl MemoApp {
             data_source,
             data_path,
             memos,
+            row_displays,
             search_index,
             tags,
+            sidebar_entries,
             active_tag: None,
             settings: app_settings,
             filtered,
@@ -256,6 +285,8 @@ impl MemoApp {
             state_save_scheduled: false,
             settings_version: settings::version(cx),
             scroll_height,
+            footer_hint: SharedString::from(String::new()),
+            footer_hint_key: FooterHintKey::default(),
             _subscriptions: vec![
                 subscription,
                 activation_subscription,
@@ -591,8 +622,10 @@ impl MemoApp {
                 }
 
                 self.memos = memos;
+                self.row_displays = Self::build_row_displays(&self.memos);
                 self.search_index = memo::SearchIndex::build(&self.memos);
                 self.tags = memo::sorted_tags(&self.memos);
+                self.sidebar_entries = Self::build_sidebar_entries(&self.tags);
                 let active_tag = self.active_tag.take().and_then(|active| {
                     self.tags
                         .iter()
@@ -702,8 +735,10 @@ impl MemoApp {
         };
         entry.is_pinned = !entry.is_pinned;
         let pinned = entry.is_pinned;
-        memo::sort_for_display(&mut self.memos);
-        self.search_index = memo::SearchIndex::build(&self.memos);
+        // 置顶只改顺序：按排序映射重排索引与展示缓存，不做全量重建。
+        let order = memo::sort_for_display_with_order(&mut self.memos);
+        self.search_index.reorder(&order);
+        self.row_displays = Self::reorder_row_displays(&order, &self.row_displays);
         self.notice = None;
         self.refresh_filter();
         if pinned {
@@ -801,8 +836,10 @@ impl MemoApp {
             return;
         };
         entry.usage_count = entry.usage_count.saturating_add(1);
-        memo::sort_for_display(&mut self.memos);
-        self.search_index = memo::SearchIndex::build(&self.memos);
+        // 次数只改排序：按排序映射重排索引与展示缓存，不做全量重建。
+        let order = memo::sort_for_display_with_order(&mut self.memos);
+        self.search_index.reorder(&order);
+        self.row_displays = Self::reorder_row_displays(&order, &self.row_displays);
         self.refresh_filter();
         self.schedule_state_save(cx);
     }
@@ -1006,6 +1043,59 @@ impl MemoApp {
             ROW_PADDING_TOP
         };
         ROW_PADDING_TOP + lines * ROW_LINE_HEIGHT + footer + padding_bottom + ROW_GAP
+    }
+
+    /// 构建行展示缓存：正文与底部行文本只在备忘录变化时克隆一次，
+    /// 每帧渲染路径只做 `SharedString` 的引用计数克隆。
+    fn build_row_displays(memos: &[memo::Memo]) -> Vec<RowDisplay> {
+        memos
+            .iter()
+            .map(|memo| {
+                let text = SharedString::from(memo.text.clone());
+                let description = (!memo.description.is_empty())
+                    .then(|| SharedString::from(memo.description.clone()));
+                let tags = (!memo.tags.is_empty()).then(|| {
+                    SharedString::from(
+                        memo.tags
+                            .iter()
+                            .map(|tag| format!("#{tag}"))
+                            .collect::<Vec<_>>()
+                            .join("  "),
+                    )
+                });
+                let footer = match (description, tags) {
+                    (Some(description), Some(tags)) => Some(SharedString::from(format!(
+                        "{}  {}",
+                        description.as_ref(),
+                        tags.as_ref()
+                    ))),
+                    (Some(description), None) => Some(description),
+                    (None, Some(tags)) => Some(tags),
+                    (None, None) => None,
+                };
+                RowDisplay { text, footer }
+            })
+            .collect()
+    }
+
+    /// 构建侧栏文案缓存：显示标签 `#tag` 与元素 id `tag-item-{tag}`。
+    fn build_sidebar_entries(tags: &[String]) -> Rc<Vec<(SharedString, SharedString)>> {
+        Rc::new(
+            tags.iter()
+                .map(|tag| {
+                    (
+                        SharedString::from(format!("#{tag}")),
+                        SharedString::from(format!("tag-item-{tag}")),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// 按 `order`（`order[新位置] = 旧位置`）重排与 memos 同序的展示缓存；
+    /// 内容不变，只做引用计数克隆。
+    fn reorder_row_displays(order: &[usize], displays: &[RowDisplay]) -> Vec<RowDisplay> {
+        order.iter().map(|&index| displays[index].clone()).collect()
     }
 }
 

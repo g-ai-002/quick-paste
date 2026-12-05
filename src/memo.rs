@@ -167,7 +167,21 @@ fn parse_item(item: Value) -> Result<Memo, MemoError> {
 
 /// 列表顺序：置顶优先，其次按使用次数从多到少；次数相同保持文件顺序。
 pub fn sort_for_display(memos: &mut [Memo]) {
-    memos.sort_by_key(|memo| (!memo.is_pinned, std::cmp::Reverse(memo.usage_count)));
+    sort_for_display_with_order(memos);
+}
+
+/// 同 `sort_for_display`，并返回下标映射：`order[新位置] = 旧位置`。
+///
+/// 调用方用它同步重排与备忘录列表同序的缓存（如 `SearchIndex`），
+/// 避免每次置顶 / 粘贴都全量重建。
+pub fn sort_for_display_with_order(memos: &mut [Memo]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..memos.len()).collect();
+    order.sort_by_key(|&index| {
+        (!memos[index].is_pinned, std::cmp::Reverse(memos[index].usage_count))
+    });
+    let sorted: Vec<Memo> = order.iter().map(|&index| memos[index].clone()).collect();
+    memos.clone_from(&sorted);
+    order
 }
 
 /// 以 `source` 的 text / description / tags 为准，优先沿用 `local` 的
@@ -403,6 +417,25 @@ impl SearchIndex {
             haystacks,
             tags_lower,
         }
+    }
+
+    /// 按 `order`（`order[新位置] = 旧位置`）重排内部缓存。
+    ///
+    /// 置顶 / 使用次数变化只改变列表顺序，不改文本内容；用下标映射把
+    /// 缓存搬到位即可，与 `SearchIndex::build` 结果一致，但省去对全部
+    /// 文本重新小写的开销。调用方须保证 `order` 是 `0..len` 的排列。
+    pub fn reorder(&mut self, order: &[usize]) {
+        debug_assert_eq!(order.len(), self.haystacks.len());
+        let mut haystacks = std::mem::take(&mut self.haystacks);
+        let mut tags_lower = std::mem::take(&mut self.tags_lower);
+        self.haystacks = order
+            .iter()
+            .map(|&index| std::mem::take(&mut haystacks[index]))
+            .collect();
+        self.tags_lower = order
+            .iter()
+            .map(|&index| std::mem::take(&mut tags_lower[index]))
+            .collect();
     }
 
     pub fn matching_indices(&self, query: &str) -> Vec<usize> {
@@ -705,6 +738,34 @@ memos:
         assert_eq!(matching_indices(&memos, "问候"), vec![1]);
         assert_eq!(matching_indices(&memos, "ai"), vec![2]);
         assert_eq!(matching_indices(&memos, "   "), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn sort_with_order_and_index_reorder_match_full_rebuild() {
+        let original = vec![
+            memo("alpha work", 1, false, &["x"]),
+            memo("beta", 5, true, &[]),
+            memo("gamma AI", 5, false, &["AI"]),
+            memo("delta 工作", 1, false, &[]),
+        ];
+
+        let mut sorted = original.clone();
+        sort_for_display(&mut sorted);
+        let mut with_order = original.clone();
+        let order = sort_for_display_with_order(&mut with_order);
+        assert_eq!(with_order, sorted);
+
+        // 用下标映射重排索引，与按排序后列表全量重建完全等价。
+        let mut reordered = SearchIndex::build(&original);
+        reordered.reorder(&order);
+        let rebuilt = SearchIndex::build(&sorted);
+        for query in ["", "alpha", "beta", "ai", "工作"] {
+            assert_eq!(
+                reordered.matching_indices(query),
+                rebuilt.matching_indices(query),
+                "query: {query}"
+            );
+        }
     }
 
     #[test]

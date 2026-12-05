@@ -63,9 +63,19 @@ impl MemoApp {
 
     pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut items = Vec::with_capacity(self.tags.len() + 1);
-        items.push(self.render_tag_item(None, "全部", cx));
-        for tag in &self.tags {
-            items.push(self.render_tag_item(Some(tag.clone()), tag, cx));
+        items.push(self.render_tag_item(
+            None,
+            "全部".to_owned().into(),
+            "tag-item-all".to_owned().into(),
+            cx,
+        ));
+        for (tag, (label, id)) in self.tags.iter().zip(self.sidebar_entries.iter()) {
+            items.push(self.render_tag_item(
+                Some(tag.clone()),
+                label.clone(),
+                id.clone(),
+                cx,
+            ));
         }
 
         let window_width = f32::from(window.bounds().size.width);
@@ -101,7 +111,8 @@ impl MemoApp {
     fn render_tag_item(
         &self,
         tag: Option<String>,
-        label: &str,
+        label: SharedString,
+        id: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.active_tag == tag;
@@ -114,14 +125,6 @@ impl MemoApp {
                 theme.sidebar_accent,
                 theme.sidebar_accent_foreground,
             )
-        };
-        let id = match &tag {
-            Some(tag) => SharedString::from(format!("tag-item-{tag}")),
-            None => SharedString::from("tag-item-all"),
-        };
-        let label: SharedString = match &tag {
-            Some(tag) => format!("#{tag}").into(),
-            None => label.to_owned().into(),
         };
 
         h_flex()
@@ -224,31 +227,13 @@ impl MemoApp {
         let Some(memo) = self.memos.get(index) else {
             return div().into_any_element();
         };
+        let Some(display) = self.row_displays.get(index) else {
+            return div().into_any_element();
+        };
 
-        let text = SharedString::from(memo.text.clone());
-        let description: Option<SharedString> = (!memo.description.is_empty())
-            .then(|| SharedString::from(memo.description.clone()));
-        let tags: Option<SharedString> = if memo.tags.is_empty() {
-            None
-        } else {
-            Some(SharedString::from(
-                memo.tags
-                    .iter()
-                    .map(|tag| format!("#{tag}"))
-                    .collect::<Vec<_>>()
-                    .join("  "),
-            ))
-        };
-        let footer_text = match (description, tags) {
-            (Some(description), Some(tags)) => Some(SharedString::from(format!(
-                "{}  {}",
-                description.as_ref(),
-                tags.as_ref()
-            ))),
-            (Some(description), None) => Some(description),
-            (None, Some(tags)) => Some(tags),
-            (None, None) => None,
-        };
+        // 正文与底部行文本来自展示缓存，渲染路径只做引用计数克隆。
+        let text = display.text.clone();
+        let footer_text = display.footer.clone();
         let max_lines = self.settings.max_text_lines;
         let line_count =
             memo::display_line_count(text.as_ref(), max_lines, self.line_units);
@@ -376,7 +361,7 @@ impl MemoApp {
             .into_any_element()
     }
 
-    pub(super) fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted_foreground = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let danger = cx.theme().danger;
@@ -392,19 +377,32 @@ impl MemoApp {
             source::SourceKind::GitHub => "GitHub",
             source::SourceKind::GitLab => "GitLab",
         };
-
-        let hint: String = match (&hotkey.label, &hotkey.error) {
-            (Some(label), _) => {
-                format!("数据源：{source_label} · {click_hint} · {label} 显示/隐藏")
-            }
-            (None, Some(error)) => format!("数据源：{source_label} · {click_hint} · {error}"),
-            (None, None) => format!("数据源：{source_label} · {click_hint}"),
+        let key = FooterHintKey {
+            source: source_label,
+            click: click_hint,
+            hotkey_label: hotkey.label.clone(),
+            hotkey_error: hotkey.error.clone(),
+            loading: self.loading,
         };
-        let hint: SharedString = if self.loading {
-            format!("{hint} · 正在加载数据源…").into()
-        } else {
-            hint.into()
-        };
+        // 依赖项没变就复用上一次的文案，避免每帧 format!。
+        if self.footer_hint_key != key {
+            let hint = match (&hotkey.label, &hotkey.error) {
+                (Some(label), _) => {
+                    format!("数据源：{source_label} · {click_hint} · {label} 显示/隐藏")
+                }
+                (None, Some(error)) => {
+                    format!("数据源：{source_label} · {click_hint} · {error}")
+                }
+                (None, None) => format!("数据源：{source_label} · {click_hint}"),
+            };
+            self.footer_hint = if self.loading {
+                SharedString::from(format!("{hint} · 正在加载数据源…"))
+            } else {
+                SharedString::from(hint)
+            };
+            self.footer_hint_key = key;
+        }
+        let hint = self.footer_hint.clone();
 
         v_flex()
             .w_full()
