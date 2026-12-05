@@ -200,13 +200,7 @@ impl MemoApp {
         .min_h_0()
         .w_full();
 
-        let scroll_height: f32 = self
-            .filtered
-            .iter()
-            .filter_map(|index| self.memos.get(*index))
-            .map(|memo| Self::row_height(memo, &self.settings, self.line_units))
-            .sum();
-        let scroll_size = size(px(0.0), px(scroll_height));
+        let scroll_size = size(px(0.0), px(self.scroll_height));
 
         div()
             .id("memo-list-scroll")

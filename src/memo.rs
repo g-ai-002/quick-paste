@@ -273,16 +273,23 @@ fn wrapped_line_count(text: &str, line_units: usize) -> usize {
 
     text.lines()
         .map(|line| {
-            let units: f32 = line.chars().map(char_units).sum();
+            let units = text_units(line);
             (units.max(1.0) / line_units).ceil() as usize
         })
         .sum()
 }
 
+/// 文本宽度估算总量，单位与 `char_units` 一致（约等于半角字符数）。
+/// 卡片正文换行与备注/标签截断共用这一套估算。
+pub fn text_units(text: &str) -> f32 {
+    text.chars().map(char_units).sum()
+}
+
 /// 单个字符的估算宽度，单位与 `line_units_for_width` 一致。
 ///
 /// 按 14px 字号下 Segoe UI 的实际字宽分档，避免统一按 7.2px 估算时
-/// 把长 ASCII 命令多算出一行。
+/// 把长 ASCII 命令多算出一行。与 ui.rs 的 ROW_LINE_HEIGHT 及正文字号
+/// 配套，字号变化时需同步校准。
 fn char_units(ch: char) -> f32 {
     if !ch.is_ascii() {
         return 2.3;

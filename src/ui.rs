@@ -48,6 +48,10 @@ const ROW_TEXT_RIGHT: f32 = PIN_SIZE + PIN_INSET + 6.0;
 const TAG_ROW_HEIGHT: f32 = 30.0;
 // 卡片正文按实际可用宽度估算换行；列表再窄会让估算失准，因此标签栏不能挤占到这里以下。
 const MIN_MEMO_LIST_WIDTH: f32 = 410.0;
+/// 窗口尺寸变化后延迟保存设置，避免拖拽过程中高频写盘。
+const WINDOW_SIZE_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// 使用次数/置顶等本地状态变更后的防抖写盘间隔；粘贴路径不等这次写盘。
+const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(2000);
 
 pub struct MemoApp {
     source: source::ContentSource,
@@ -76,7 +80,12 @@ pub struct MemoApp {
     load_generation: u64,
     load_date: Option<chrono::NaiveDate>,
     pending_window_size: Option<(f32, f32)>,
-    window_size_generation: u64,
+    last_window_size: Option<(f32, f32)>,
+    size_commit_scheduled: bool,
+    state_save_pending: bool,
+    state_save_scheduled: bool,
+    settings_version: u64,
+    scroll_height: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -174,6 +183,8 @@ impl MemoApp {
             &app_settings,
             line_units,
         ));
+        let scroll_height =
+            Self::compute_scroll_height(&memos, filtered.as_slice(), &app_settings, line_units);
 
         window.on_window_should_close(cx, |window, cx| {
             save_window_size(window, cx);
@@ -239,7 +250,12 @@ impl MemoApp {
             load_generation: 0,
             load_date,
             pending_window_size: None,
-            window_size_generation: 0,
+            last_window_size: None,
+            size_commit_scheduled: false,
+            state_save_pending: false,
+            state_save_scheduled: false,
+            settings_version: settings::version(cx),
+            scroll_height,
             _subscriptions: vec![
                 subscription,
                 activation_subscription,
@@ -316,13 +332,13 @@ impl MemoApp {
                     .join("  "),
             ))
         };
-        let footer_threshold = (self.line_units * 2 / 3).max(24);
-        let description_truncated = description
-            .as_ref()
-            .is_some_and(|description| text_units(description.as_ref()) > footer_threshold);
+        let footer_threshold = (self.line_units as f32 * 2.0 / 3.0).max(24.0);
+        let description_truncated = description.as_ref().is_some_and(|description| {
+            memo::text_units(description.as_ref()) > footer_threshold
+        });
         let tags_truncated = tags
             .as_ref()
-            .is_some_and(|tags| text_units(tags.as_ref()) > footer_threshold);
+            .is_some_and(|tags| memo::text_units(tags.as_ref()) > footer_threshold);
         let truncated = memo::is_truncated(
             text.as_ref(),
             self.settings.max_text_lines,
@@ -426,6 +442,12 @@ impl MemoApp {
     }
 
     fn sync_settings(&mut self, cx: &App) {
+        // 先比代际号再 clone：渲染每帧都会走到这里，不能每次都复制整个 Settings。
+        let version = settings::version(cx);
+        if version == self.settings_version {
+            return;
+        }
+        self.settings_version = version;
         let current = settings::current(cx);
         if current != self.settings {
             let layout_changed = current.max_text_lines != self.settings.max_text_lines;
@@ -609,48 +631,48 @@ impl MemoApp {
         }
     }
 
-    fn remember_window_size(&mut self, window: &Window) {
+    /// 记录当前窗口尺寸；返回尺寸相对上次记录是否变化。
+    ///
+    /// 与设置的一致性交给 `commit_window_size` 判断；这里按「相对上次记录」
+    /// 判变化，避免改尺寸后紧跟的窗口移动把待提交的值清掉、之后不再有
+    /// resize 事件补交。
+    fn remember_window_size(&mut self, window: &Window) -> bool {
         let size = window.bounds().size;
         let width = f32::from(size.width);
         let height = f32::from(size.height);
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-            return;
+            return false;
         }
-        if (width - self.settings.window_width).abs() < 1.0
-            && (height - self.settings.window_height).abs() < 1.0
-        {
-            self.pending_window_size = None;
-            return;
+        let changed = self.last_window_size != Some((width, height));
+        self.last_window_size = Some((width, height));
+        if changed {
+            self.pending_window_size = Some((width, height));
         }
-        self.pending_window_size = Some((width, height));
+        changed
     }
 
     fn on_window_resized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remember_window_size(window);
-        if self.pending_window_size.is_none() {
+        // 尺寸没变（如只移动窗口位置）或已有防抖在途时不重复安排提交；
+        // 在途提交总会带上最新的 pending 值。
+        if !self.remember_window_size(window) || self.size_commit_scheduled {
             return;
         }
-        self.window_size_generation = self.window_size_generation.wrapping_add(1);
-        let generation = self.window_size_generation;
+        self.size_commit_scheduled = true;
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(500))
+                .timer(WINDOW_SIZE_SAVE_DEBOUNCE)
                 .await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.window_size_generation == generation {
-                    this.commit_window_size(cx);
-                }
-            });
+            let _ = weak.update(cx, |this, cx| this.commit_window_size(cx));
         })
         .detach();
     }
 
     fn commit_window_size(&mut self, cx: &mut Context<Self>) {
+        self.size_commit_scheduled = false;
         let Some((width, height)) = self.pending_window_size.take() else {
             return;
         };
-        self.window_size_generation = self.window_size_generation.wrapping_add(1);
         if (width - self.settings.window_width).abs() < 1.0
             && (height - self.settings.window_height).abs() < 1.0
         {
@@ -669,34 +691,25 @@ impl MemoApp {
     fn quit(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_window_size(window);
         self.commit_window_size(cx);
+        // 防抖中的使用次数/置顶状态在退出前立刻落盘。
+        self.flush_state_save(cx);
         cx.quit();
     }
 
     fn toggle_pin(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(memo) = self.memos.get(index) else {
+        let Some(entry) = self.memos.get_mut(index) else {
             return;
         };
-        let pinned = !memo.is_pinned;
-
-        let mut next = self.memos.clone();
-        next[index].is_pinned = pinned;
-        memo::sort_for_display(&mut next);
-
-        match memo::save(&self.data_path, &next) {
-            Ok(()) => {
-                self.memos = next;
-                self.search_index = memo::SearchIndex::build(&self.memos);
-                self.notice = None;
-                self.refresh_filter();
-                if pinned {
-                    self.scroll_to_top();
-                }
-            }
-            Err(error) => {
-                logging::write(format!("保存置顶状态失败：{error}"));
-                self.notice = Some(format!("保存失败：{error}").into());
-            }
+        entry.is_pinned = !entry.is_pinned;
+        let pinned = entry.is_pinned;
+        memo::sort_for_display(&mut self.memos);
+        self.search_index = memo::SearchIndex::build(&self.memos);
+        self.notice = None;
+        self.refresh_filter();
+        if pinned {
+            self.scroll_to_top();
         }
+        self.schedule_state_save(cx);
         cx.notify();
     }
 
@@ -723,12 +736,10 @@ impl MemoApp {
             return;
         }
 
-        if track_usage
-            && let Err(error) = self.record_usage(index)
-        {
-            self.notice = Some(format!("记录使用次数失败：{error}").into());
-            cx.notify();
-            return;
+        if track_usage {
+            // 记次数只更新内存并打脏标记，写盘走防抖；剪贴板已写入，
+            // 簿记失败不该阻塞粘贴。
+            self.record_usage(index, cx);
         }
 
         self.notice = None;
@@ -785,22 +796,49 @@ impl MemoApp {
         self.refresh_filter();
     }
 
-    fn record_usage(&mut self, index: usize) -> Result<(), memo::MemoError> {
-        if self.memos.get(index).is_none() {
-            return Ok(());
-        }
-
-        let mut next = self.memos.clone();
-        next[index].usage_count = next[index].usage_count.saturating_add(1);
-        memo::sort_for_display(&mut next);
-        memo::save(&self.data_path, &next).inspect_err(|error| {
-            logging::write(format!("保存使用次数失败：{error}"));
-        })?;
-
-        self.memos = next;
+    fn record_usage(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.memos.get_mut(index) else {
+            return;
+        };
+        entry.usage_count = entry.usage_count.saturating_add(1);
+        memo::sort_for_display(&mut self.memos);
         self.search_index = memo::SearchIndex::build(&self.memos);
         self.refresh_filter();
-        Ok(())
+        self.schedule_state_save(cx);
+    }
+
+    /// 使用次数/置顶等本地状态变更延迟合并写盘：粘贴路径不再等待
+    /// YAML 序列化与 fsync；多次变更在间隔内只落盘一次。
+    fn schedule_state_save(&mut self, cx: &mut Context<Self>) {
+        self.state_save_pending = true;
+        if self.state_save_scheduled {
+            return;
+        }
+        self.state_save_scheduled = true;
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor().timer(STATE_SAVE_DEBOUNCE).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.state_save_scheduled = false;
+                this.flush_state_save(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 立即落盘待写的本地状态（退出时调用）。写入的是当前内存中的
+    /// 最新状态，后台加载期间写盘也是安全的（原子替换，读取方只会
+    /// 看到完整的新旧之一）。
+    fn flush_state_save(&mut self, cx: &mut Context<Self>) {
+        if !self.state_save_pending {
+            return;
+        }
+        self.state_save_pending = false;
+        if let Err(error) = memo::save_if_changed(&self.data_path, &self.memos) {
+            logging::write(format!("保存使用次数失败：{error}"));
+            self.notice = Some(format!("保存使用次数失败：{error}").into());
+            cx.notify();
+        }
     }
 
     fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -832,6 +870,12 @@ impl MemoApp {
             self.line_units,
         ));
         self.filtered = Rc::new(filtered);
+        self.scroll_height = Self::compute_scroll_height(
+            &self.memos,
+            self.filtered.as_slice(),
+            &self.settings,
+            self.line_units,
+        );
     }
 
     fn scroll_to_top(&mut self) {
@@ -903,6 +947,12 @@ impl MemoApp {
             &self.settings,
             self.line_units,
         ));
+        self.scroll_height = Self::compute_scroll_height(
+            &self.memos,
+            self.filtered.as_slice(),
+            &self.settings,
+            self.line_units,
+        );
     }
 
     fn compute_row_sizes(
@@ -921,6 +971,20 @@ impl MemoApp {
                 )
             })
             .collect()
+    }
+
+    /// 列表总高度（滚动条用）；与 `compute_row_sizes` 一同维护。
+    fn compute_scroll_height(
+        memos: &[memo::Memo],
+        filtered: &[usize],
+        settings: &settings::Settings,
+        line_units: usize,
+    ) -> f32 {
+        filtered
+            .iter()
+            .filter_map(|index| memos.get(*index))
+            .map(|memo| Self::row_height(memo, settings, line_units))
+            .sum()
     }
 
     fn row_height(
@@ -1017,12 +1081,6 @@ fn save_window_size(window: &Window, cx: &mut App) {
     if let Err(error) = settings::commit(cx, next) {
         logging::write(format!("保存窗口尺寸失败：{error}"));
     }
-}
-
-fn text_units(text: &str) -> usize {
-    text.chars()
-        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
-        .sum()
 }
 
 fn render_empty_state(

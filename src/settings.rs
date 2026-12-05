@@ -175,6 +175,9 @@ impl Settings {
 struct SettingsStore {
     path: PathBuf,
     settings: Settings,
+    /// 代际号：install 置 1，每次 commit 递增。
+    /// 调用方先比它再决定是否 clone 整个 Settings，避免每帧渲染都 clone。
+    version: u64,
 }
 
 impl Global for SettingsStore {}
@@ -183,7 +186,14 @@ pub fn install(cx: &mut App, path: PathBuf, settings: Settings) {
     cx.set_global(SettingsStore {
         path,
         settings: settings.normalized(),
+        version: 1,
     });
+}
+
+pub fn version(cx: &App) -> u64 {
+    cx.try_global::<SettingsStore>()
+        .map(|store| store.version)
+        .unwrap_or(0)
 }
 
 pub fn current(cx: &App) -> Settings {
@@ -200,10 +210,12 @@ pub fn commit(cx: &mut App, settings: Settings) -> Result<(), String> {
     else {
         return Err("设置存储尚未初始化".to_owned());
     };
+    let version = version(cx).wrapping_add(1);
     save(&path, &settings)?;
     cx.set_global(SettingsStore {
         path,
         settings,
+        version,
     });
     cx.refresh_windows();
     Ok(())
