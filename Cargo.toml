@@ -62,3 +62,7 @@ tempfile = "=3.27.0"
 
 [profile.release]
 strip = true
+# 常驻托盘工具：以体积与加载速度为先。thin LTO + 单 codegen unit 足够；
+# 不设 panic="abort"，避免破坏 gpui 渲染层可能存在的 catch_unwind 恢复路径。
+lto = "thin"
+codegen-units = 1
