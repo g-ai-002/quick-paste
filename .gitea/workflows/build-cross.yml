@@ -65,8 +65,9 @@ jobs:
           echo "🧩 llvm-rc：$(command -v llvm-rc || echo '未找到')"
           echo "📚 libssl-dev：$(dpkg -s libssl-dev >/dev/null 2>&1 && echo 已安装 || echo 未安装)"
 
-      # Windows 专属模块经 cfg 门控自动排除；Windows 侧行为由 build.yml
-      # （windows-rust runner）的 cargo test --release 覆盖，两边互补。
+      # Windows 专属模块经 cfg 门控自动排除，宿主单元测试根本检查不到它们
+      # （2026-12-04 的 SetWinEventHook E0308 就是宿主 cargo test 通过、交叉
+      # 编译才炸的先例），所以紧接着对交叉目标做一次纯类型检查兜底。
       - name: 🧪 运行宿主单元测试
         shell: bash
         run: |
@@ -74,6 +75,19 @@ jobs:
           echo '📌 在 Linux 宿主目标上运行单元测试'
           cargo test
           echo '✅ 宿主单元测试通过'
+
+      # 纯类型检查（不链接、不产产物），第一次真正把 Windows 专属代码交给
+      # rustc 检查，把跨目标签名不匹配拦在交叉编译之前。用 cargo xwin 而非
+      # 裸 cargo check --target，保证与后续构建一致的 MSVC SDK 环境。刻意用
+      # 默认 dev profile：debug_assertions 开着，gpui-pre-windows 走运行时
+      # D3DCompile 路径，不会踩 release 版 fxc 预编译 shader 那个坑。
+      - name: 🔍 交叉目标纯类型检查
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "📌 对 $RUST_TARGET 做纯类型检查（不链接）"
+          cargo xwin check --target "$RUST_TARGET"
+          echo '✅ 交叉目标类型检查通过'
 
       # gpui-pre-windows 的 release 版要求在 Windows 主机上用 fxc.exe 预编译 HLSL
       # （其 build.rs 按 cfg(target_os="windows") 即主机平台门控，Linux 主机直接
