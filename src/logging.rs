@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// 持久化的文件句柄与已写入字节数；`None` 表示尚未打开（含轮转后待重开）。

@@ -33,7 +33,7 @@ use crate::{
 mod metadata;
 mod pages;
 
-use metadata::{matching_meta, meta, SettingMeta, SETTING_META};
+use metadata::{matching_meta, meta, SettingMeta};
 
 const SETTINGS_WINDOW_WIDTH: f32 = 800.0;
 const SETTINGS_WINDOW_HEIGHT: f32 = 600.0;
@@ -1191,6 +1191,7 @@ impl Render for SettingsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::metadata::SETTING_META;
 
     #[test]
     fn search_matches_titles_descriptions_and_keywords() {

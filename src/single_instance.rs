@@ -144,8 +144,6 @@ mod windows_impl {
         },
     };
 
-    use super::ACTIVATE_EVENT_NAME;
-
     /// 唤回命名事件。不带 `Global\` 前缀，默认落在登录会话本地命名空间，
     /// 不同 Windows 用户之间互不干扰。
     const ACTIVATE_EVENT_NAME: &str = "Local\\QuickPaste.Activate";
